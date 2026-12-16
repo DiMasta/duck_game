@@ -6,6 +6,7 @@ import { PREFIX, peerOptions, makeCode, joinUrl, NET_ERRORS, uid } from './net.j
 import { Race, levelInfo } from './race.js';
 import { unlockAudio, sfx } from './sound.js';
 import { randomDuckImage } from './paint.js';
+import { RelayHost } from './relay.js';
 
 const HOST_KEY = 'duckgame-host';
 // Точки за място в едно ниво; умножават се по номера на нивото (по-трудно = повече точки)
@@ -29,7 +30,9 @@ export function startHost() {
   let phase = 'lobby';
   let peer = null;
   let idRetries = 0;
-  let netState = 'connecting';
+  let netState = 'connecting'; // директна връзка (PeerJS)
+  let relayHub = null; // резервна връзка през брокер
+  let relayOk = false;
   let race = null;
   let lastMsgs = new Map(); // id -> последното съобщение с резултат (за повторно свързване)
   let ui = {};
@@ -49,7 +52,15 @@ export function startHost() {
   }
 
   // ---------- Мрежа ----------
+  function startRelay() {
+    if (relayHub) relayHub.destroy();
+    relayOk = false;
+    relayHub = new RelayHost(code, onConnection, (ok) => { relayOk = ok; setNet(netState); });
+    relayHub.start();
+  }
+
   function createPeer() {
+    if (typeof Peer === 'undefined') { setNet('bad'); return; }
     const p = new Peer(PREFIX + code, peerOptions());
     peer = p;
     setNet('connecting');
@@ -78,6 +89,7 @@ export function startHost() {
           idRetries = 0;
           for (const pl of players.values()) { pl.online = false; pl.conn = null; }
           save();
+          startRelay();
           if (phase === 'lobby') renderLobby();
         }
         setNet('restoring');
@@ -173,7 +185,10 @@ export function startHost() {
         restoring: ['🟡 Възстановяване на стаята…', 'warn'],
         bad: ['🔴 Няма интернет връзка. Опитвам пак…', 'bad'],
       };
-      const [t, c] = map[s] || map.connecting;
+      let [t, c] = map[s] || map.connecting;
+      // ако директната връзка не работи, но резервната работи, стаята пак е отворена
+      if (s !== 'ok' && relayOk) [t, c] = ['🟢 Стаята е отворена (резервна връзка)', 'ok'];
+      ui.net.title = `Директна връзка: ${s === 'ok' ? 'да' : 'не'} · Резервна връзка: ${relayOk ? 'да' : 'не'}`;
       ui.net.textContent = t;
       ui.net.className = 'net ' + c;
     }
@@ -300,6 +315,7 @@ export function startHost() {
     save();
     renderLobby();
     createPeer();
+    startRelay();
   }
 
   function resetTour() {
@@ -526,6 +542,7 @@ export function startHost() {
 
   renderLobby();
   createPeer();
+  startRelay();
 }
 
 function runConfetti(canvas) {

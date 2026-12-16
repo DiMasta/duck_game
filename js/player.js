@@ -3,6 +3,7 @@
 import { el, show, toast, ordinal, medal, cleanName } from './ui.js';
 import { PREFIX, peerOptions, uid, NET_ERRORS } from './net.js';
 import { Painter } from './paint.js';
+import { RelayLink } from './relay.js';
 
 const KEY = 'duckgame-player';
 
@@ -33,6 +34,8 @@ export function startPlayer(code) {
   let painter = null;
   let paintView = null;
   let everConnected = false;
+  let relay = null; // резервна връзка, ако директната не се отвори
+  let fallbackTimer = null;
 
   const statusBar = el('div', { class: 'status-bar' });
   document.body.append(statusBar);
@@ -47,11 +50,48 @@ export function startPlayer(code) {
     retryTimer = setTimeout(connect, ms);
   }
 
+  // Превключване към резервната връзка (през брокер в интернет)
+  function useRelay(reason) {
+    if (relay) return;
+    console.info('Резервна връзка:', reason);
+    clearTimeout(retryTimer);
+    clearTimeout(fallbackTimer);
+    const p = peer;
+    peer = null;
+    conn = null;
+    connected = false;
+    if (p) { try { p.destroy(); } catch (e) { /* ignore */ } }
+    setStatus('Пробвам резервна връзка…', 'warn');
+    relay = new RelayLink(code, store.id);
+    relay.on('open', () => {
+      connected = true;
+      everConnected = true;
+      setStatus('');
+      sayHello();
+    });
+    relay.on('close', () => {
+      connected = false;
+      if (screen === 'kicked') return;
+      setStatus('Връзката прекъсна. Свързвам се отново…', 'bad');
+    });
+    relay.on('data', onData);
+    relay.on('status', (st) => {
+      if (connected) return;
+      setStatus(st === 'nohost' ? `Не намирам игра с код ${code}. Провери кода или изчакай учителя… 🔄` : st, 'bad');
+    });
+    relay.start();
+  }
+
   function connect() {
     clearTimeout(retryTimer);
+    if (relay) return;
+    if (!connected && !fallbackTimer) {
+      fallbackTimer = setTimeout(() => { fallbackTimer = null; if (!connected) useRelay('timeout'); }, 7000);
+    }
     if (peer && !peer.destroyed && peer.open) { openConn(); return; }
     if (peer && !peer.destroyed && peer.disconnected) { try { peer.reconnect(); } catch (e) { /* ignore */ } scheduleRetry(4000); return; }
     if (peer && !peer.destroyed) { scheduleRetry(3000); return; }
+    if (typeof Peer === 'undefined') { useRelay('no-peerjs'); return; }
     const p = new Peer(peerOptions());
     peer = p;
     setStatus(everConnected ? 'Свързвам се отново…' : 'Свързване с играта…', 'warn');
@@ -63,13 +103,9 @@ export function startPlayer(code) {
     p.on('error', (err) => {
       if (p !== peer) return;
       console.warn('peer error', err.type, err);
-      if (err.type === 'peer-unavailable') {
-        setStatus(`Не намирам игра с код ${code}. Провери кода или изчакай учителя… 🔄`, 'bad');
-        scheduleRetry(3000);
-      } else if (NET_ERRORS.includes(err.type)) {
-        setStatus('Няма връзка с интернет. Опитвам пак…', 'bad');
-        p.destroy();
-        scheduleRetry(3000);
+      // учителят не се вижда директно или сървърът за връзка е недостъпен -> резервна връзка
+      if (err.type === 'peer-unavailable' || NET_ERRORS.includes(err.type) || err.type === 'browser-incompatible') {
+        useRelay(err.type);
       }
     });
   }
@@ -79,15 +115,13 @@ export function startPlayer(code) {
     const c = peer.connect(PREFIX + code, { reliable: true });
     conn = c;
     const timeout = setTimeout(() => {
-      if (c === conn && !c.open) {
-        try { c.close(); } catch (e) { /* ignore */ }
-        setStatus('Не успявам да се свържа. Опитвам пак…', 'bad');
-        scheduleRetry(1000);
-      }
-    }, 12000);
+      if (c === conn && !c.open) useRelay('p2p-timeout');
+    }, 8000);
     c.on('open', () => {
       clearTimeout(timeout);
       if (c !== conn) return;
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
       connected = true;
       everConnected = true;
       setStatus('');
@@ -108,6 +142,7 @@ export function startPlayer(code) {
   }
 
   function send(msg) {
+    if (relay) return connected && relay.send(msg);
     if (connected && conn && conn.open) {
       try { conn.send(msg); return true; } catch (e) { console.warn(e); }
     }
