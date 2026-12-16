@@ -1,6 +1,6 @@
 // Екранът на детето: име -> рисуване на патето -> чакане -> състезание -> резултат.
 
-import { el, show, toast, ordinal, medal, cleanName } from './ui.js';
+import { el, show, toast, ordinal, medal, cleanName, setText } from './ui.js';
 import { PREFIX, peerOptions, uid, NET_ERRORS } from './net.js';
 import { Painter } from './paint.js';
 import { RelayLink } from './relay.js';
@@ -40,7 +40,7 @@ export function startPlayer(code) {
   const statusBar = el('div', { class: 'status-bar' });
   document.body.append(statusBar);
   function setStatus(text, kind = '') {
-    statusBar.textContent = text;
+    setText(statusBar, text);
     statusBar.className = 'status-bar ' + kind + (text ? ' on' : '');
   }
 
@@ -210,7 +210,7 @@ export function startPlayer(code) {
       el('div', { class: 'big-emoji' }, '🦆'),
       el('h1', {}, 'Как се казваш?'),
       input,
-      el('button', { class: 'btn big', onclick: go }, 'Напред ➜'),
+      el('button', { class: 'btn big', onclick: go }, 'Напред →'),
     ));
     setTimeout(() => input.focus(), 50);
   }
@@ -285,7 +285,7 @@ export function startPlayer(code) {
 
   function showEvent(text) {
     if (!eventBox) return;
-    eventBox.textContent = text;
+    setText(eventBox, text);
     eventBox.classList.remove('pop');
     void eventBox.offsetWidth;
     eventBox.classList.add('pop');

@@ -1,5 +1,9 @@
 // Малки помощни функции за интерфейса.
 
+import { emojify, setText } from './emoji.js';
+
+export { setText };
+
 export function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -13,7 +17,7 @@ export function el(tag, props = {}, ...kids) {
   }
   for (const c of kids.flat(Infinity)) {
     if (c == null || c === false) continue;
-    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    e.append(c instanceof Node ? c : emojify(String(c)));
   }
   return e;
 }
@@ -31,7 +35,7 @@ export function toast(text, ms = 3000) {
     t = el('div', { id: 'toast', class: 'toast' });
     document.body.append(t);
   }
-  t.textContent = text;
+  setText(t, text);
   t.classList.add('on');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('on'), ms);

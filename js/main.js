@@ -34,7 +34,7 @@ function landing() {
     el('h1', {}, 'Патешко състезание'),
     el('p', { class: 'lead' }, 'Въведи кода, който виждаш на голямия екран:'),
     input,
-    el('button', { class: 'btn big primary', onclick: join }, 'Влез ➜'),
+    el('button', { class: 'btn big primary', onclick: join }, 'Влез →'),
     el('div', { class: 'divider' }),
     el('button', { class: 'btn small', onclick: () => { go({ host: '1' }); startHost(); } }, '👩‍🏫 Създай игра (за учителя)'),
   ));

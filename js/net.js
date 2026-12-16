@@ -33,6 +33,11 @@ export function baseUrl() {
   return location.origin + location.pathname.replace(/index\.html$/, '');
 }
 
+// Кратък адрес за показване на екрана: без https:// и без кода на стаята
+export function displayUrl() {
+  return (location.host + location.pathname.replace(/index\.html$/, '')).replace(/\/$/, '');
+}
+
 export function joinUrl(code) {
   const p = extraParams();
   p.set('room', code);

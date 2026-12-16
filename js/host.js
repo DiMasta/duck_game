@@ -1,8 +1,8 @@
 // Учителският екран: създава стаята, показва кой е влязъл,
 // пуска състезанието и показва резултатите.
 
-import { el, show, toast, medal, cleanName } from './ui.js';
-import { PREFIX, peerOptions, makeCode, joinUrl, NET_ERRORS, uid } from './net.js';
+import { el, show, toast, medal, cleanName, setText } from './ui.js';
+import { PREFIX, peerOptions, makeCode, joinUrl, displayUrl, NET_ERRORS, uid } from './net.js';
 import { Race, levelInfo } from './race.js';
 import { unlockAudio, sfx } from './sound.js';
 import { randomDuckImage } from './paint.js';
@@ -189,7 +189,7 @@ export function startHost() {
       // ако директната връзка не работи, но резервната работи, стаята пак е отворена
       if (s !== 'ok' && relayOk) [t, c] = ['🟢 Стаята е отворена (резервна връзка)', 'ok'];
       ui.net.title = `Директна връзка: ${s === 'ok' ? 'да' : 'не'} · Резервна връзка: ${relayOk ? 'да' : 'не'}`;
-      ui.net.textContent = t;
+      setText(ui.net, t);
       ui.net.className = 'net ' + c;
     }
   }
@@ -217,24 +217,27 @@ export function startHost() {
       el('h1', {}, '🦆 Патешко състезание'),
       el('div', { class: 'host-tools' },
         ui.net,
-        el('button', { class: 'btn small', onclick: toggleFullscreen }, '⛶ Цял екран'),
+        el('button', { class: 'btn small', onclick: toggleFullscreen }, '🖥️ Цял екран'),
       ),
     );
 
     const join = el('section', { class: 'join-box' },
       el('div', { class: 'join-text' },
-        el('div', { class: 'join-label' }, 'Влезте от телефона/таблета:'),
-        el('div', { class: 'join-url' }, url),
-        el('div', { class: 'join-label' }, 'или отворете сайта и въведете код:'),
+        el('div', { class: 'join-label' }, 'Отворете на телефона/таблета:'),
+        el('div', { class: 'join-url' }, displayUrl()),
+        el('div', { class: 'join-label' }, 'и въведете кода:'),
         el('div', { class: 'join-code' }, code),
       ),
-      el('div', { class: 'qr', html: qrSvg }),
+      el('div', { class: 'qr-wrap' },
+        el('div', { class: 'qr', html: qrSvg }),
+        el('div', { class: 'join-label center' }, 'или сканирайте 📷'),
+      ),
     );
 
     const footer = el('footer', { class: 'host-footer' },
       el('div', { class: 'start-row' }, ui.count, ui.start),
       el('div', { class: 'small-row' },
-        el('button', { class: 'btn small', onclick: copyLink }, '📋 Копирай линка'),
+        el('button', { class: 'btn small', onclick: copyLink }, '📋 Копирай линк с кода'),
         el('button', { class: 'btn small', onclick: addBot }, '➕ Тестово пате'),
         tour.rounds.length ? el('button', { class: 'btn small', onclick: showFinal }, '🏆 Край и награждаване') : null,
         tour.rounds.length ? el('button', { class: 'btn small', onclick: resetTour }, '🔄 Нулирай точките') : null,
@@ -283,7 +286,7 @@ export function startHost() {
           save();
           renderPlayers();
         },
-      }, '✕'),
+      }, '×'),
     );
   }
 
@@ -349,7 +352,7 @@ export function startHost() {
       race = null;
       broadcast({ t: 'lobby' });
       renderLobby();
-    } }, '✕ Спри');
+    } }, '× Спри');
     show(el('div', { class: 'race-wrap' }, canvas, stopBtn));
     if (race) race.destroy();
     race = new Race(canvas, racers.map((p) => ({ id: p.id, name: p.name, image: p.image })), {

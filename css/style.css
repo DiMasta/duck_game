@@ -292,3 +292,13 @@ h2 { font-size: 1.4rem; margin: 0.8em 0 0.4em; }
 .results-left .place-2 .block { height: 80px; }
 .results-left .place-3 .block { height: 60px; }
 .results-left .step .block { font-size: 2rem; }
+
+/* емоджита като картинки (Twemoji) */
+img.emoji {
+  display: inline-block !important;
+  width: 1.15em !important; height: 1.15em !important;
+  margin: 0 0.06em !important; padding: 0 !important;
+  vertical-align: -0.22em !important;
+  border: none !important; aspect-ratio: auto !important; animation: none !important;
+}
+.qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }

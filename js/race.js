@@ -3,6 +3,7 @@
 
 import { sfx } from './sound.js';
 import { medal } from './ui.js';
+import { drawText, measure, preloadEmoji } from './emoji.js';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -51,6 +52,7 @@ export function levelInfo(level) {
 export class Race {
   constructor(canvas, racers, cb = {}, opts = {}) {
     this.info = levelInfo(opts.level || 1);
+    preloadEmoji();
     this.level = this.info.level;
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -591,7 +593,7 @@ export class Race {
       ctx.globalAlpha = alpha;
       ctx.translate(x, y);
       ctx.scale(scale, scale);
-      ctx.fillText(OBSTACLES[ob.type].icon, 0, 0);
+      drawText(ctx, OBSTACLES[ob.type].icon, 0, 0);
       ctx.restore();
     }
   }
@@ -667,13 +669,13 @@ export class Race {
     }
     if (icons.length) {
       const bounce = Math.sin(this.t * 8) * s * 0.05;
-      ctx.fillText(icons.join(''), x + s * 0.45, y - s * 0.45 + bounce);
+      drawText(ctx, icons.join(''), x + s * 0.45, y - s * 0.45 + bounce);
     }
     if (eff.some((e) => e.type === 'turbo')) {
-      ctx.fillText('🔥', x - s * 0.62, y + s * 0.1);
+      drawText(ctx, '🔥', x - s * 0.62, y + s * 0.1);
     }
     if (isLeader) {
-      ctx.fillText('👑', x, y - s * 0.62 + Math.sin(this.t * 4) * 2);
+      drawText(ctx, '👑', x, y - s * 0.62 + Math.sin(this.t * 4) * 2);
     }
     if (d.finished && d.place) {
       const r = Math.max(10, s * 0.2);
@@ -707,8 +709,8 @@ export class Race {
       else if (d.finished) label = d.place + '. ' + label;
       ctx.font = `bold ${fs}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
       let txt = label;
-      while (ctx.measureText(txt).width > labelW - 16 && txt.length > 2) txt = txt.slice(0, -2) + '…';
-      ctx.fillText(txt, 10, y0 + laneH / 2);
+      while (measure(ctx, txt) > labelW - 16 && txt.length > 2) txt = txt.slice(0, -2) + '…';
+      drawText(ctx, txt, 10, y0 + laneH / 2);
     }
     ctx.fillStyle = '#000';
     ctx.fillRect(labelW - 3, this.hdr, 3, this.H - this.hdr);
@@ -739,7 +741,7 @@ export class Race {
 
     ctx.textAlign = 'left';
     ctx.font = `bold ${Math.min(hdr * 0.3, 24)}px ${emoji}`;
-    ctx.fillText('🦆 Патешко', 12, hdr * 0.3);
+    drawText(ctx, '🦆 Патешко', 12, hdr * 0.3);
     ctx.font = `900 ${Math.min(hdr * 0.42, 34)}px ${emoji}`;
     ctx.fillText(`Ниво ${this.level}`, 12, hdr * 0.7);
 
@@ -747,7 +749,7 @@ export class Race {
       let fs = hdr * (big ? 0.56 : 0.44);
       ctx.font = `bold ${fs}px ${emoji}`;
       const maxW = W - this.labelW - 30;
-      while (ctx.measureText(text).width > maxW && fs > 12) {
+      while (measure(ctx, text) > maxW && fs > 12) {
         fs -= 2;
         ctx.font = `bold ${fs}px ${emoji}`;
       }
@@ -760,10 +762,10 @@ export class Race {
         ctx.translate(cx, hdr / 2);
         ctx.scale(pulse, pulse);
         ctx.fillStyle = '#000';
-        ctx.fillText(text, 0, 2);
+        drawText(ctx, text, 0, 2);
         ctx.restore();
       } else {
-        ctx.fillText(text, cx, hdr / 2 + 2);
+        drawText(ctx, text, cx, hdr / 2 + 2);
       }
     }
   }
@@ -827,7 +829,7 @@ export class Race {
     if (this.info.obstacles) {
       const icons = Object.values(OBSTACLES).filter((o) => o.minLevel <= this.level).map((o) => o.icon).join('  ');
       ctx.font = `${size * 0.3}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
-      ctx.fillText(icons, cx, cy + size * 1.0);
+      drawText(ctx, icons, cx, cy + size * 1.0);
     }
     ctx.restore();
   }
