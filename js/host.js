@@ -3,11 +3,19 @@
 
 import { el, show, toast, medal, cleanName } from './ui.js';
 import { PREFIX, peerOptions, makeCode, joinUrl, NET_ERRORS, uid } from './net.js';
-import { Race } from './race.js';
+import { Race, levelInfo } from './race.js';
 import { unlockAudio, sfx } from './sound.js';
 import { randomDuckImage } from './paint.js';
 
 const HOST_KEY = 'duckgame-host';
+// Точки за място в едно ниво; умножават се по номера на нивото (по-трудно = повече точки)
+const PLACE_POINTS = [10, 8, 6, 5, 4, 3];
+export function pointsFor(place, level) {
+  return (PLACE_POINTS[place - 1] ?? 2) * level;
+}
+
+const freshTour = () => ({ level: 1, rounds: [], scores: {} });
+
 const BOT_NAMES = ['Жълтурко', 'Пачи', 'Квак', 'Перушинка', 'Бързолет', 'Плавчо', 'Капитан Пате', 'Мими', 'Звездичка', 'Гъгъш'];
 
 export function startHost() {
@@ -23,17 +31,20 @@ export function startHost() {
   let idRetries = 0;
   let netState = 'connecting';
   let race = null;
-  let lastRanking = null;
+  let lastMsgs = new Map(); // id -> последното съобщение с резултат (за повторно свързване)
   let ui = {};
+  // Турнир: текущо ниво, изиграни нива и точки
+  let tour = saved?.tour && saved.tour.scores ? saved.tour : freshTour();
 
   function save() {
     const data = {
       code,
       players: [...players.values()].map(({ id, name, image, ready, bot }) => ({ id, name, image, ready, bot })),
+      tour,
     };
     try { localStorage.setItem(HOST_KEY, JSON.stringify(data)); } catch (e) {
       // ако паметта е пълна, пазим поне имената
-      try { localStorage.setItem(HOST_KEY, JSON.stringify({ code, players: [] })); } catch (e2) { /* ignore */ }
+      try { localStorage.setItem(HOST_KEY, JSON.stringify({ code, players: [], tour })); } catch (e2) { /* ignore */ }
     }
   }
 
@@ -130,10 +141,7 @@ export function startHost() {
       save();
       renderPlayers();
       send(p, { t: 'welcome', ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race' });
-      if (phase === 'results' && lastRanking) {
-        const r = lastRanking.find((x) => x.id === id);
-        if (r) send(p, { t: 'result', place: r.place, total: lastRanking.length });
-      }
+      if ((phase === 'results' || phase === 'final') && lastMsgs.has(id)) send(p, lastMsgs.get(id));
       return;
     }
     const p = players.get(conn._pid);
@@ -187,7 +195,8 @@ export function startHost() {
     ui.net = el('div', { class: 'net' });
     ui.grid = el('div', { class: 'player-grid' });
     ui.count = el('div', { class: 'ready-count' });
-    ui.start = el('button', { class: 'btn big primary', onclick: startRace }, '▶ Старт на състезанието');
+    ui.start = el('button', { class: 'btn big primary', onclick: startRace },
+      tour.rounds.length ? `▶ Старт на ниво ${tour.level}` : '▶ Старт на състезанието');
 
     const header = el('header', { class: 'host-header' },
       el('h1', {}, '🦆 Патешко състезание'),
@@ -212,11 +221,18 @@ export function startHost() {
       el('div', { class: 'small-row' },
         el('button', { class: 'btn small', onclick: copyLink }, '📋 Копирай линка'),
         el('button', { class: 'btn small', onclick: addBot }, '➕ Тестово пате'),
+        tour.rounds.length ? el('button', { class: 'btn small', onclick: showFinal }, '🏆 Край и награждаване') : null,
+        tour.rounds.length ? el('button', { class: 'btn small', onclick: resetTour }, '🔄 Нулирай точките') : null,
         el('button', { class: 'btn small', onclick: newRoom }, '🆕 Нова стая'),
       ),
     );
 
-    show(el('div', { class: 'host' }, header, join,
+    const tourInfo = tour.rounds.length
+      ? el('div', { class: 'tour-info' },
+        `🏁 Изиграни нива: ${tour.rounds.length} · следва ниво ${tour.level} – „${levelInfo(tour.level).title}“. `,
+        el('span', { class: 'muted' }, 'Новите играчи започват с 0 точки.'))
+      : null;
+    show(el('div', { class: 'host' }, header, join, tourInfo,
       el('h2', {}, 'Играчи'), ui.grid, footer));
     setNet(netState);
     renderPlayers();
@@ -248,6 +264,7 @@ export function startHost() {
           const c = p.conn;
           setTimeout(() => { try { c && c.close(); } catch (e) { /* ignore */ } }, 400);
           players.delete(p.id);
+          delete tour.scores[p.id];
           save();
           renderPlayers();
         },
@@ -274,6 +291,8 @@ export function startHost() {
     if (!confirm('Да започна ли нова стая? Всички играчи ще трябва да влязат отново.')) return;
     broadcast({ t: 'kicked' });
     players.clear();
+    tour = freshTour();
+    lastMsgs.clear();
     try { localStorage.removeItem(HOST_KEY); } catch (e) { /* ignore */ }
     code = makeCode();
     restoredCode = false;
@@ -281,6 +300,15 @@ export function startHost() {
     save();
     renderLobby();
     createPeer();
+  }
+
+  function resetTour() {
+    if (!confirm('Да нулирам ли точките и да започнем отново от ниво 1?')) return;
+    tour = freshTour();
+    lastMsgs.clear();
+    save();
+    broadcast({ t: 'lobby' });
+    renderLobby();
   }
 
   function toggleFullscreen() {
@@ -295,7 +323,9 @@ export function startHost() {
     unlockAudio();
     phase = 'race';
     document.body.classList.add('racing');
-    broadcast({ t: 'race' });
+    const level = tour.level;
+    lastMsgs.clear();
+    broadcast({ t: 'race', level });
     const canvas = el('canvas', { class: 'race-canvas' });
     const stopBtn = el('button', { class: 'btn small race-stop', onclick: () => {
       if (!confirm('Да спра ли състезанието?')) return;
@@ -308,15 +338,81 @@ export function startHost() {
     if (race) race.destroy();
     race = new Race(canvas, racers.map((p) => ({ id: p.id, name: p.name, image: p.image })), {
       onDuckEvent: (id, text) => send(players.get(id), { t: 'event', text }),
-      onFinish: (ranking) => showResults(ranking),
-    });
+      onFinish: (ranking) => showResults(ranking, level),
+    }, { level });
   }
 
-  function showResults(ranking) {
+  // ---------- Точки и класиране ----------
+  function standings() {
+    const list = Object.entries(tour.scores).map(([id, sc]) => ({
+      id, ...sc, image: players.get(id)?.image || sc.image || null,
+      name: players.get(id)?.name || sc.name,
+    }));
+    list.sort((a, b) => b.points - a.points || b.wins - a.wins || b.podiums - a.podiums
+      || (a.best || 99) - (b.best || 99) || a.name.localeCompare(b.name, 'bg'));
+    // еднакви точки и победи = еднакво място
+    let rank = 0;
+    list.forEach((r, i) => {
+      const prev = list[i - 1];
+      if (!prev || prev.points !== r.points || prev.wins !== r.wins || prev.podiums !== r.podiums) rank = i + 1;
+      r.rank = rank;
+    });
+    return list;
+  }
+
+  function recordRound(ranking, level) {
+    const n = ranking.length;
+    const gained = {};
+    for (const r of ranking) {
+      const sc = tour.scores[r.id] || (tour.scores[r.id] = { name: r.name, points: 0, wins: 0, podiums: 0, best: 0, places: {} });
+      const pts = pointsFor(r.place, level);
+      sc.name = r.name;
+      sc.points += pts;
+      if (r.place === 1) sc.wins++;
+      if (r.place <= 3) sc.podiums++;
+      sc.best = sc.best ? Math.min(sc.best, r.place) : r.place;
+      sc.places[level] = r.place;
+      gained[r.id] = pts;
+    }
+    tour.rounds.push({ level, n, winner: ranking[0]?.name });
+    tour.level = level + 1;
+    save();
+    return gained;
+  }
+
+  function standingsTable(list, gained, limit = Infinity) {
+    const rows = list.slice(0, limit);
+    return el('table', { class: 'standings' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, '#'), el('th', {}, ''), el('th', { class: 'l' }, 'Име'),
+        el('th', {}, 'Точки'), el('th', {}, 'Победи'),
+      )),
+      el('tbody', {}, rows.map((r) => el('tr', { class: r.rank <= 3 ? `top top-${r.rank}` : '' },
+        el('td', {}, r.rank <= 3 ? medal(r.rank) : String(r.rank)),
+        el('td', {}, r.image ? el('img', { src: r.image, alt: '' }) : ''),
+        el('td', { class: 'l name' }, r.name),
+        el('td', { class: 'pts' }, String(r.points),
+          gained && gained[r.id] ? el('span', { class: 'gain' }, ` +${gained[r.id]}`) : ''),
+        el('td', {}, r.wins ? '🏆'.repeat(Math.min(r.wins, 3)) + (r.wins > 3 ? `×${r.wins}` : '') : '–'),
+      ))),
+    );
+  }
+
+  function showResults(ranking, level) {
     phase = 'results';
-    lastRanking = ranking;
     const total = ranking.length;
-    for (const r of ranking) send(players.get(r.id), { t: 'result', place: r.place, total });
+    const gained = recordRound(ranking, level);
+    const list = standings();
+    const nextInfo = levelInfo(tour.level);
+    for (const r of ranking) {
+      const st = list.find((x) => x.id === r.id);
+      const msg = {
+        t: 'result', place: r.place, total, level, gained: gained[r.id],
+        points: st?.points || 0, rank: st?.rank || 0, players: list.length,
+      };
+      lastMsgs.set(r.id, msg);
+      send(players.get(r.id), msg);
+    }
     if (race) { race.destroy(); race = null; }
     document.body.classList.remove('racing');
 
@@ -326,21 +422,102 @@ export function startHost() {
         el('div', { class: 'medal' }, medal(r.place)),
         el('img', { src: r.image, alt: r.name }),
         el('div', { class: 'pname' }, r.name),
-        el('div', { class: 'block' }, String(r.place)),
+        el('div', { class: 'block' }, `+${gained[r.id]}`),
       )));
-    const rest = ranking.slice(3);
     const confetti = el('canvas', { class: 'confetti' });
 
     show(el('div', { class: 'results' }, confetti,
-      el('h1', {}, `🏆 Победител: ${ranking[0]?.name || ''}!`),
-      podium,
-      rest.length ? el('ol', { class: 'rest', start: 4 }, rest.map((r) => el('li', {}, el('img', { src: r.image, alt: '' }), r.name))) : null,
+      el('h1', {}, `🏁 Ниво ${level}: победител ${ranking[0]?.name || ''}!`),
+      el('div', { class: 'results-grid' },
+        el('div', { class: 'results-left' }, podium,
+          ranking.length > 3 ? el('ol', { class: 'rest', start: 4 }, ranking.slice(3).map((r) =>
+            el('li', {}, el('img', { src: r.image, alt: '' }), r.name))) : null),
+        el('div', { class: 'results-right' },
+          el('h2', {}, `📊 Класиране след ${tour.rounds.length} ${tour.rounds.length === 1 ? 'ниво' : 'нива'}`),
+          standingsTable(list, gained, 10),
+          list.length > 10 ? el('p', { class: 'muted' }, `… и още ${list.length - 10}`) : null),
+      ),
       el('div', { class: 'result-buttons' },
-        el('button', { class: 'btn big primary', onclick: startRace }, '🔁 Ново състезание'),
-        el('button', { class: 'btn big', onclick: () => { broadcast({ t: 'lobby' }); lastRanking = null; renderLobby(); } }, '↩ Към лобито'),
+        el('button', { class: 'btn big primary', onclick: startRace },
+          `▶ Ниво ${tour.level}: „${nextInfo.title}“`, el('small', {}, 'по-трудно и по-дълго')),
+        el('button', { class: 'btn big', onclick: showFinal }, '🏆 Край и награждаване'),
+      ),
+      el('div', { class: 'small-row center-row' },
+        el('button', { class: 'btn small', onclick: () => { broadcast({ t: 'lobby' }); renderLobby(); } },
+          '↩ Към лобито (нови играчи / нови рисунки)'),
       ),
     ));
     runConfetti(confetti);
+  }
+
+  // ---------- Голямо награждаване ----------
+  function showFinal() {
+    const list = standings();
+    if (!list.length) return;
+    phase = 'final';
+    const levels = tour.rounds.length;
+    for (const r of list) {
+      const msg = { t: 'final', rank: r.rank, players: list.length, points: r.points, wins: r.wins, levels };
+      lastMsgs.set(r.id, msg);
+      send(players.get(r.id), msg);
+    }
+    document.body.classList.remove('racing');
+
+    const top = list.slice(0, 3);
+    const order = [top[1], top[0], top[2]].filter(Boolean);
+    const podium = el('div', { class: 'podium final-podium' }, order.map((r) => {
+      const pos = top.indexOf(r) + 1; // позиция на пиедестала
+      return el('div', { class: `step place-${pos} reveal reveal-${pos}` },
+        el('div', { class: 'medal' }, medal(r.rank)),
+        r.image ? el('img', { src: r.image, alt: r.name }) : el('div', { class: 'big-emoji' }, '🦆'),
+        el('div', { class: 'pname' }, r.name),
+        el('div', { class: 'pinfo' }, `${r.points} т.`, r.wins ? ` · 🏆×${r.wins}` : ''),
+        el('div', { class: 'block' }, String(r.rank)),
+      );
+    }));
+    const confetti = el('canvas', { class: 'confetti' });
+
+    // таблица с местата по нива
+    const lvls = tour.rounds.map((r) => r.level);
+    const full = el('table', { class: 'standings full' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, '#'), el('th', {}, ''), el('th', { class: 'l' }, 'Име'),
+        lvls.map((l) => el('th', {}, `Н${l}`)),
+        el('th', {}, 'Победи'), el('th', {}, 'Точки'),
+      )),
+      el('tbody', {}, list.map((r) => el('tr', { class: r.rank <= 3 ? `top top-${r.rank}` : '' },
+        el('td', {}, r.rank <= 3 ? medal(r.rank) : String(r.rank)),
+        el('td', {}, r.image ? el('img', { src: r.image, alt: '' }) : ''),
+        el('td', { class: 'l name' }, r.name),
+        lvls.map((l) => el('td', { class: 'lvl' }, r.places[l] ? (r.places[l] <= 3 ? medal(r.places[l]) : String(r.places[l])) : '–')),
+        el('td', {}, String(r.wins)),
+        el('td', { class: 'pts' }, String(r.points)),
+      ))),
+    );
+
+    show(el('div', { class: 'results final' }, confetti,
+      el('h1', {}, '🏆 Голямо награждаване! 🏆'),
+      el('p', { class: 'lead' }, `След ${levels} ${levels === 1 ? 'ниво' : 'нива'} — шампионите са:`),
+      podium,
+      el('div', { class: 'reveal reveal-4' },
+        el('h2', {}, '📊 Крайно класиране'),
+        full,
+        el('p', { class: 'muted' }, 'Точки за място: 1-во 10, 2-ро 8, 3-то 6, 4-то 5, 5-то 4, 6-то 3, останалите 2 — умножени по номера на нивото.'),
+        el('div', { class: 'result-buttons' },
+          el('button', { class: 'btn big primary', onclick: () => {
+            if (!confirm('Нов турнир от ниво 1? Точките ще се нулират.')) return;
+            tour = freshTour();
+            lastMsgs.clear();
+            save();
+            broadcast({ t: 'lobby' });
+            renderLobby();
+          } }, '🆕 Нов турнир (от ниво 1)'),
+          el('button', { class: 'btn big', onclick: startRace }, `▶ Продължи с ниво ${tour.level}`),
+        ),
+      ),
+    ));
+    sfx.drumroll();
+    setTimeout(() => { if (confetti.isConnected) runConfetti(confetti); }, 3600);
   }
 
   window.addEventListener('beforeunload', (e) => {

@@ -58,6 +58,12 @@ export const sfx = {
   boing() { tone(220, 0.35, { type: 'sine', vol: 0.25, slide: 660 }); },
   finish() { tone(880, 0.15, { type: 'triangle', vol: 0.18 }); },
   quack() { quackOnce(0); quackOnce(0.26); },
+  drumroll() {
+    if (!ac || muted) return;
+    for (let i = 0; i < 28; i++) tone(110 + (i % 2) * 8, 0.09, { type: 'triangle', vol: 0.06 + i * 0.005, when: i * 0.11 });
+    tone(523, 0.5, { type: 'square', vol: 0.12, when: 3.2 });
+    tone(784, 0.7, { type: 'square', vol: 0.12, when: 3.4 });
+  },
   fanfare() {
     const notes = [523, 659, 784, 1046];
     notes.forEach((n, i) => tone(n, i === 3 ? 0.6 : 0.16, { type: 'square', vol: 0.1, when: i * 0.15 }));

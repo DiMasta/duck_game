@@ -128,17 +128,20 @@ export function startPlayer(code) {
       case 'saved':
         break;
       case 'race':
-        if (store.ready) renderRace();
+        if (store.ready) renderRace(msg.level);
         else toast('Състезанието започна без теб 😢 Довърши патето за следващото!', 5000);
         break;
       case 'event':
         if (screen === 'race') showEvent(msg.text);
         break;
       case 'result':
-        if (store.ready) renderResult(msg.place, msg.total);
+        if (store.ready) renderResult(msg);
+        break;
+      case 'final':
+        renderFinal(msg);
         break;
       case 'lobby':
-        if (screen === 'race' || screen === 'result') renderWait();
+        if (screen === 'race' || screen === 'result' || screen === 'final') renderWait();
         break;
       case 'kicked':
         store.id = uid();
@@ -233,10 +236,11 @@ export function startPlayer(code) {
 
   let eventBox = null;
   let eventTimer = null;
-  function renderRace() {
+  function renderRace(level) {
     screen = 'race';
     eventBox = el('div', { class: 'event-box' });
     show(el('div', { class: 'screen center' },
+      level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
       el('h1', {}, '📺 Гледай големия екран!'),
       el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
       el('p', { class: 'lead' }, 'Твоето пате плува! Стискай палци! 🤞'),
@@ -255,15 +259,37 @@ export function startPlayer(code) {
     eventTimer = setTimeout(() => { if (eventBox) eventBox.textContent = ''; }, 3500);
   }
 
-  function renderResult(place, total) {
+  function renderResult({ place, total, level, gained, points, rank, players }) {
     screen = 'result';
     const title = place === 1 ? 'ПОБЕДИ! 🏆' : `${ordinal(place)} място`;
     show(el('div', { class: 'screen center' + (place === 1 ? ' winner' : '') },
+      level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
       el('div', { class: 'big-emoji' }, medal(place)),
       el('h1', {}, title),
       el('img', { class: 'my-duck', src: store.image, alt: '' }),
       el('p', { class: 'lead' }, place <= 3 ? `Страхотно, ${store.name}!` : `Браво, ${store.name}! Следващия път може да е твоят ред! 🍀`),
       el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета`),
+      gained ? el('div', { class: 'score-box' },
+        el('div', { class: 'gain-big' }, `+${gained} точки`),
+        el('div', {}, `Общо: ${points} т. · ${ordinal(rank)} в класирането от ${players}`),
+      ) : null,
+      el('p', { class: 'muted' }, 'Изчакай учителя за следващото ниво… 🦆'),
+    ));
+  }
+
+  function renderFinal({ rank, players, points, wins, levels }) {
+    screen = 'final';
+    const title = rank === 1 ? 'ШАМПИОН! 🏆' : `${ordinal(rank)} място в турнира`;
+    show(el('div', { class: 'screen center' + (rank === 1 ? ' winner' : '') },
+      el('div', { class: 'level-badge' }, '🏆 Голямо награждаване'),
+      el('div', { class: 'big-emoji' }, medal(rank)),
+      el('h1', {}, title),
+      store.image ? el('img', { class: 'my-duck bob', src: store.image, alt: '' }) : null,
+      el('div', { class: 'score-box' },
+        el('div', { class: 'gain-big' }, `${points} точки`),
+        el('div', {}, `${wins ? `🏆 Победи: ${wins} · ` : ''}${levels} ${levels === 1 ? 'ниво' : 'нива'} · ${ordinal(rank)} от ${players}`),
+      ),
+      el('p', { class: 'lead' }, rank <= 3 ? `Поздравления, ${store.name}! 🎉` : `Браво, ${store.name}! Беше страхотно състезание! 🦆`),
     ));
   }
 

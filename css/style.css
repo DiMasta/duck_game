@@ -239,3 +239,56 @@ h2 { font-size: 1.4rem; margin: 0.8em 0 0.4em; }
 }
 .rest li img { width: 40px; height: 40px; vertical-align: middle; margin: 0 6px; }
 .result-buttons { display: flex; justify-content: center; gap: 16px; flex-wrap: wrap; margin: 20px 0; }
+
+/* ---------- Турнир / нива ---------- */
+.tour-info {
+  margin-top: 14px; padding: 10px 16px; border: 2px solid #000; border-radius: 14px;
+  font-size: 1.15rem; font-weight: 700; background: #fffde7;
+}
+.level-badge {
+  display: inline-block; border: 3px solid #000; border-radius: 999px; padding: 4px 18px;
+  font-weight: 900; font-size: 1.3rem; background: #ffe082;
+}
+.score-box { border: 3px solid #000; border-radius: 16px; padding: 10px 20px; font-size: 1.15rem; font-weight: 700; }
+.gain-big { font-size: 2rem; font-weight: 900; }
+
+.results-grid {
+  display: grid; grid-template-columns: 1.2fr 1fr; gap: 30px; align-items: start;
+  max-width: 1500px; margin: 0 auto;
+}
+@media (max-width: 1000px) { .results-grid { grid-template-columns: 1fr; } }
+.results-right { text-align: left; }
+.results-right h2 { margin-top: 0; }
+.results .btn.big small { display: block; font-size: 0.9rem; font-weight: 600; margin-top: 2px; }
+.center-row { justify-content: center; }
+.step .pinfo { font-weight: 800; font-size: clamp(1rem, 1.8vw, 1.5rem); margin-bottom: 6px; }
+
+.standings { width: 100%; border-collapse: collapse; font-size: 1.15rem; }
+.standings th, .standings td { padding: 5px 8px; text-align: center; border-bottom: 2px solid #eee; }
+.standings th { border-bottom: 3px solid #000; font-size: 0.95rem; }
+.standings .l { text-align: left; }
+.standings td.name { font-weight: 800; }
+.standings td.pts { font-weight: 900; white-space: nowrap; }
+.standings .gain { color: #2e7d32; font-weight: 800; font-size: 0.9em; }
+.standings img { width: 38px; height: 38px; display: block; margin: 0 auto; }
+.standings tr.top-1 { background: #fff8e1; }
+.standings tr.top-2 { background: #f5f5f5; }
+.standings tr.top-3 { background: #fbe9e7; }
+.standings.full { max-width: 1100px; margin: 0 auto; }
+.standings.full td.lvl { font-size: 1rem; }
+
+/* постепенно разкриване при награждаването: 3-то, 2-ро, 1-во място */
+.reveal { animation: reveal 0.7s cubic-bezier(.2,1.4,.4,1) both; }
+.reveal-3 { animation-delay: 0.6s; }
+.reveal-2 { animation-delay: 1.9s; }
+.reveal-1 { animation-delay: 3.3s; }
+.reveal-4 { animation-delay: 4.4s; }
+@keyframes reveal { from { opacity: 0; transform: translateY(60px) scale(0.6); } to { opacity: 1; transform: none; } }
+.final-podium .place-1 .block { height: 190px; }
+.results-left .podium { margin-top: 0; }
+.results-left .step { width: clamp(120px, 15vw, 230px); }
+.results-left .step .medal { font-size: 2.2rem; }
+.results-left .place-1 .block { height: 110px; }
+.results-left .place-2 .block { height: 80px; }
+.results-left .place-3 .block { height: 60px; }
+.results-left .step .block { font-size: 2rem; }
