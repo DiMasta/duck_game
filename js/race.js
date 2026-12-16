@@ -14,45 +14,67 @@ const easeInOut = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2)
 
 const ICONS = {
   turbo: '🚀', bread: '🍞', sleep: '💤', spin: '🌀', push: '', swap: '✨', fishback: '🐟', wave: '🌊', frog: '🐸',
-  stun: '💫', crab: '🦀', star: '⭐',
+  stun: '💫', crab: '🦀', star: '⭐', drought: '',
 };
 
-// Препятствия във водата (появяват се от ниво 2 нататък)
+// Препятствия във водата (появяват се от ниво 6 нататък)
 const OBSTACLES = {
-  rock: { icon: '🪨', minLevel: 2, good: false, text: '🪨 Удари се в камък!' },
-  bread: { icon: '🍞', minLevel: 2, good: true, text: '🍞 Хапна трошички — по-бързо!' },
-  whirl: { icon: '🌀', minLevel: 3, good: false, text: '🌀 Попадна във водовъртеж!' },
-  log: { icon: '🪵', minLevel: 3, good: false, text: '🪵 Заседна в дънер!' },
-  star: { icon: '⭐', minLevel: 3, good: true, text: '⭐ Хвана звезда — ТУРБО!' },
-  crab: { icon: '🦀', minLevel: 4, good: false, text: '🦀 Рак те щипна и дръпна назад!' },
+  rock: { icon: '🪨', minLevel: 6, good: false, text: '🪨 Удари се в камък!' },
+  bread: { icon: '🍞', minLevel: 6, good: true, text: '🍞 Хапна трошички — по-бързо!' },
+  whirl: { icon: '🌀', minLevel: 7, good: false, text: '🌀 Попадна във водовъртеж!' },
+  log: { icon: '🪵', minLevel: 7, good: false, text: '🪵 Заседна в дънер!' },
+  star: { icon: '⭐', minLevel: 7, good: true, text: '⭐ Хвана звезда — ТУРБО!' },
+  crab: { icon: '🦀', minLevel: 8, good: false, text: '🦀 Рак те щипна и дръпна назад!' },
+};
+
+// От кое ниво се появява всяка изненада. Всяко ниво добавя нещо ново.
+const EVENT_LEVEL = {
+  sleep: 1,
+  fish: 2,
+  drought: 3,
+  turbo: 4, bread: 4,
+  spin: 5, frog: 5,
+  bigwave: 6, storm: 6,
+  swap: 7, twister: 7,
+};
+
+// Описание на нивата: заглавие, описание и иконки на новото
+const LEVELS = {
+  1: ['Загрявка', 'Спокойна вода… но патенцата понякога заспиват', ['😴']],
+  2: ['Рибки', 'Внимавай! Рибки дърпат патенцата назад', ['🐟']],
+  3: ['Суша', 'Езерцето може да пресъхне… докато не завали дъжд', ['☀️', '🌧️']],
+  4: ['Турбо', 'Ракети и трошички ускоряват патенцата', ['🚀', '🍞']],
+  5: ['Водовъртежи', 'Водовъртежи и жаби спират патенцата', ['🌀', '🐸']],
+  6: ['Камъни по пътя', 'Камъни и трошички в езерцето, буря и голяма вълна', ['🪨', '⛈️', '🌊']],
+  7: ['Вихрушка', 'Вълшебни размени, вихрушки, дънери и звезди', ['🌪️', '✨', '🪵', '⭐']],
+  8: ['Шампионско ниво', 'Всичко наведнъж, раци и двоен обрат пред финала!', ['🦀', '💫']],
 };
 
 // Колко трудно и дълго е всяко ниво
 export function levelInfo(level) {
   const L = Math.max(1, level | 0);
-  const titles = {
-    1: ['Загрявка', 'Спокойна вода и малки изненади'],
-    2: ['Камъни по пътя', 'По-дълго трасе, камъни и трошички във водата'],
-    3: ['Буря!', 'Още по-дълго, по-високи вълни, водовъртежи и дънери'],
-    4: ['Вихрушка', 'Дълго трасе, огромни вълни и раци'],
-  };
-  const [title, desc] = titles[L] || ['Шампионско ниво', 'Най-дългото и най-трудното трасе досега!'];
+  const [title, desc, newIcons] = LEVELS[L] || ['Шампионско ниво', 'Най-дългото и най-трудното трасе досега!', []];
   return {
     level: L,
     title,
     desc,
+    newIcons,
     duration: Math.min(27 * (1 + 0.3 * (L - 1)), 85), // секунди при нормална скорост
-    eventRate: 1 + 0.2 * (L - 1),
-    waveK: Math.min(1 + 0.25 * (L - 1), 2.2),
-    waveSpeed: Math.min(1 + 0.15 * (L - 1), 1.8),
-    obstacles: Math.min(L - 1, 6), // препятствия във всеки ред
+    // средно време между изненадите: рядко в началото, по-често после
+    eventGap: Math.max(2.2, 6.5 - 1.05 * (L - 1)),
+    waveK: Math.min(1 + 0.2 * (L - 1), 2.2),
+    waveSpeed: Math.min(1 + 0.12 * (L - 1), 1.8),
+    obstacles: Math.max(0, Math.min(L - 5, 5)), // препятствия във всеки ред
   };
 }
+
+const DROUGHT_LEN = 6.2; // секунди: пресъхване, суша, дъжд, пълнене
 
 export class Race {
   constructor(canvas, racers, cb = {}, opts = {}) {
     this.info = levelInfo(opts.level || 1);
     preloadEmoji();
+    if (SPEED !== 1) window.__race = this; // само за тестове
     this.level = this.info.level;
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -237,6 +259,15 @@ export class Race {
         else if (e.type === 'bread') f *= 1.7;
         else if (e.type === 'sleep' || e.type === 'spin' || e.type === 'frog' || e.type === 'stun') f = 0;
         else if (e.type === 'push' || e.type === 'fishback' || e.type === 'wave' || e.type === 'crab') extraV += e.v;
+        else if (e.type === 'drought') {
+          const tt = this.t - e.start;
+          if (tt < 5.5) f = 0; // стои, докато езерцето не се напълни
+          if (!e.rained && tt >= 3.0) {
+            e.rained = true;
+            this.say(`🌧️ Дъжд! Езерцето на ${d.name} се пълни отново!`);
+            this.tell(d, '🌧️ Вали дъжд — езерцето ти се пълни!');
+          }
+        }
         else if (e.type === 'swap') {
           frozen = true;
           const k = clamp((this.t - e.start) / (e.until - e.start), 0, 1);
@@ -301,7 +332,7 @@ export class Race {
     const leader = s[0];
 
     // Последен обрат точно преди финала
-    if (this.level >= 3 && this.finalDone && !this.final2Done && leader.pos >= 0.95) {
+    if (this.level >= 8 && this.finalDone && !this.final2Done && leader.pos >= 0.95) {
       this.final2Done = true;
       if (this.n >= 2 && Math.random() < 0.6) {
         this.finalTwist(s, true);
@@ -310,25 +341,30 @@ export class Race {
     }
     if (!this.finalDone && leader.pos >= 0.86) {
       this.finalDone = true;
-      if (this.n >= 2 && Math.random() < 0.75) {
+      if (this.n >= 2 && Math.random() < (this.level === 1 ? 0.5 : 0.75)) {
         this.finalTwist(s);
         this.nextEvent = this.t + 2.5;
         return;
       }
     }
     if (this.t < this.nextEvent || leader.pos > 0.92) return;
-    this.nextEvent = this.t + rand(2.2, 3.6) * (this.n <= 3 ? 1.3 : 1) / this.info.eventRate;
+    this.nextEvent = this.t + this.info.eventGap * rand(0.75, 1.25) * (this.n <= 3 ? 1.3 : 1);
 
     const half = Math.max(1, Math.ceil(s.length / 2));
     const front = s.slice(0, half);
     const back = s.length > 1 ? s.slice(half) : s;
-    const options = [
-      ['turbo', 3], ['sleep', 2], ['spin', 2], ['fish', 2], ['bread', 2], ['frog', 1],
+    const droughtOk = s.filter((d) => d.pos < 0.85 && !d.effects.some((e) => e.type === 'drought'));
+    const droughts = this.ducks.filter((d) => d.effects.some((e) => e.type === 'drought')).length;
+    const all = [
+      ['sleep', 2], ['fish', 2], ['turbo', 2.5], ['bread', 2], ['spin', 2], ['frog', 1],
+      ['drought', droughtOk.length && droughts < 2 ? 1.6 : 0],
+      ['bigwave', s.length >= 3 ? 1.3 : 0],
+      ['swap', s.length >= 2 && !this.swapUsed && leader.pos > 0.3 && leader.pos < 0.78 ? 1 : 0],
+      ['storm', s.length >= 2 && this.t > this.stormUntil + 4 ? 1 : 0],
+      ['twister', s.length >= 3 ? 1 : 0],
     ];
-    if (s.length >= 3) options.push(['bigwave', 1.5]);
-    if (s.length >= 2 && !this.swapUsed && leader.pos > 0.3 && leader.pos < 0.78) options.push(['swap', 1.2]);
-    if (this.level >= 2 && s.length >= 2 && this.t > this.stormUntil + 4) options.push(['storm', 1.2]);
-    if (this.level >= 3 && s.length >= 3) options.push(['twister', 1]);
+    const options = all.filter(([k, w]) => w > 0 && EVENT_LEVEL[k] <= this.level);
+    if (!options.length) return;
     let total = options.reduce((a, o) => a + o[1], 0);
     let r = Math.random() * total;
     let kind = options[0][0];
@@ -386,6 +422,14 @@ export class Race {
         this.bigWaveAt = this.t;
         break;
       }
+      case 'drought': {
+        const pool = droughtOk.filter((d) => front.includes(d));
+        const d = pick(pool.length ? pool : droughtOk);
+        this.addEffect(d, 'drought', DROUGHT_LEN);
+        this.say(`☀️ Езерцето на ${d.name} пресъхна!`, 2800);
+        this.tell(d, '☀️ О, не! Езерцето ти пресъхна!');
+        break;
+      }
       case 'storm': {
         this.stormUntil = this.t + 3.5;
         for (const d of s) {
@@ -431,7 +475,7 @@ export class Race {
       this.tell(leader, '💫 Шамандура точно пред финала!');
       return;
     }
-    if (Math.random() < 0.5) {
+    if (this.level < EVENT_LEVEL.spin || Math.random() < 0.5) {
       this.addEffect(leader, 'sleep', 2.6);
       this.say(`😴 ${leader.name} заспа точно преди финала!!!`, 3000);
       this.tell(leader, '😴 Патето ти заспа точно преди финала!');
@@ -440,7 +484,7 @@ export class Race {
       this.say(`🌀 Водовъртеж точно пред финала завъртя ${leader.name}!!!`, 3000);
       this.tell(leader, '🌀 Водовъртеж пред самия финал!');
     }
-    if (s.length >= 3 && Math.random() < 0.6) {
+    if (this.level >= EVENT_LEVEL.turbo && s.length >= 3 && Math.random() < 0.6) {
       const d = pick(s.slice(Math.ceil(s.length / 2)));
       this.addEffect(d, 'turbo', 3, { power: 3.4 });
       this.tell(d, '🚀🚀 СУПЕР ТУРБО за твоето пате!');
@@ -471,15 +515,40 @@ export class Race {
   }
 
   // ---------- Рисуване ----------
+  // 1 = пълно езерце, 0 = пресъхнало
+  waterLevel(lane) {
+    return this.waterK ? this.waterK[lane] : 1;
+  }
+
+  droughtPhase(e) {
+    const t = this.t - e.start;
+    let wk = 1;
+    if (t < 1.0) wk = 1 - easeInOut(t / 1.0);
+    else if (t < 3.4) wk = 0;
+    else if (t < 5.4) wk = easeInOut((t - 3.4) / 2.0);
+    const sun = t < 3.0 ? clamp(t / 0.4, 0, 1) * clamp((3.0 - t) / 0.4, 0, 1) : 0;
+    const clouds = t > 2.6 ? clamp((t - 2.6) / 0.4, 0, 1) * clamp((DROUGHT_LEN - t) / 0.6, 0, 1) : 0;
+    const rain = t > 3.0 && t < 5.6 ? clamp((t - 3.0) / 0.3, 0, 1) * clamp((5.6 - t) / 0.3, 0, 1) : 0;
+    return { t, wk, sun, clouds, rain };
+  }
+
+  bedY(lane) {
+    return this.laneTop + (lane + 1) * this.laneH - this.laneH * 0.07;
+  }
+
   surfaceY(lane, x, t = this.wt) {
     const y0 = this.laneTop + lane * this.laneH;
-    return y0 + this.laneH * 0.58 + Math.sin(x * 0.022 + t * 2.4 + lane * 1.3) * this.ampNow;
+    const wk = this.waterLevel(lane);
+    const normal = y0 + this.laneH * 0.58;
+    const bed = this.bedY(lane);
+    return bed + (normal - bed) * wk + Math.sin(x * 0.022 + t * 2.4 + lane * 1.3) * this.ampNow * wk;
   }
 
   duckXY(d) {
     const x = this.startX + d.pos * (this.finishX - this.startX);
     const ys = this.surfaceY(d.lane, x);
-    const y = ys - this.duckS * 0.28 + Math.sin(this.t * 3.2 + d.bob) * this.ampNow * 0.35;
+    const wk = this.waterLevel(d.lane);
+    const y = ys - this.duckS * (0.28 + 0.2 * (1 - wk)) + Math.sin(this.t * 3.2 + d.bob) * this.ampNow * 0.35 * wk;
     return { x, y };
   }
 
@@ -491,6 +560,17 @@ export class Race {
     if (this.laneTop > hdr) {
       ctx.fillStyle = '#eef9ff';
       ctx.fillRect(this.labelW, hdr, W - this.labelW, this.laneTop - hdr);
+    }
+    // ниво на водата по редове (суша)
+    this.waterK = new Array(this.n).fill(1);
+    const droughts = [];
+    for (const d of this.ducks) {
+      const e = d.effects.find((x) => x.type === 'drought');
+      if (e) {
+        const ph = this.droughtPhase(e);
+        this.waterK[d.lane] = ph.wk;
+        droughts.push([d, ph]);
+      }
     }
     // вода по редове
     for (let i = 0; i < this.n; i++) this.drawLaneBack(i);
@@ -504,6 +584,9 @@ export class Race {
       this.drawDuck(d, d === leader && this.raceStart != null && this.t - this.raceStart > 1);
       this.drawLaneFront(d.lane);
     }
+
+    // слънце, облачета и дъжд над пресъхналите езерца
+    for (const [d, ph] of droughts) this.drawWeather(d, ph);
 
     // етикети с имената
     this.drawLabels();
@@ -527,10 +610,15 @@ export class Race {
     const y0 = this.laneTop + i * laneH;
     ctx.fillStyle = i % 2 ? '#e1f3fd' : '#eef9ff';
     ctx.fillRect(0, y0, W, laneH);
+    const wk = this.waterLevel(i);
+    const bed = this.bedY(i);
+    if (wk < 1) this.drawMud(i, wk);
+    if (wk < 0.02) return;
+    const waterBottom = bed + (y0 + laneH - bed) * wk;
     ctx.beginPath();
-    ctx.moveTo(this.labelW, y0 + laneH);
+    ctx.moveTo(this.labelW, waterBottom);
     for (let x = this.labelW; x <= W + 8; x += 8) ctx.lineTo(x, this.surfaceY(i, x));
-    ctx.lineTo(W, y0 + laneH);
+    ctx.lineTo(W, waterBottom);
     ctx.closePath();
     ctx.fillStyle = i % 2 ? '#47a7df' : '#55b4ea';
     ctx.fill();
@@ -549,28 +637,123 @@ export class Race {
   drawLaneFront(i) {
     const { ctx, W, laneH } = this;
     const y0 = this.laneTop + i * laneH;
-    const base = y0 + laneH * 0.7;
-    ctx.beginPath();
-    ctx.moveTo(this.labelW, y0 + laneH);
-    for (let x = this.labelW; x <= W + 8; x += 8) {
-      ctx.lineTo(x, base + Math.sin(x * 0.03 - this.wt * 1.8 + i * 2.1) * this.ampNow * 0.7);
+    const wk = this.waterLevel(i);
+    const bed = this.bedY(i);
+    if (wk > 0.02) {
+      const base = bed + (y0 + laneH * 0.7 - bed) * wk;
+      const bottom = bed + (y0 + laneH - bed) * wk;
+      const amp = this.ampNow * 0.7 * wk;
+      ctx.beginPath();
+      ctx.moveTo(this.labelW, bottom);
+      for (let x = this.labelW; x <= W + 8; x += 8) {
+        ctx.lineTo(x, base + Math.sin(x * 0.03 - this.wt * 1.8 + i * 2.1) * amp);
+      }
+      ctx.lineTo(W, bottom);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(25, 118, 210, 0.78)';
+      ctx.fill();
+      // пяна
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = Math.max(1.5, laneH * 0.03);
+      ctx.beginPath();
+      for (let x = this.labelW; x <= W + 8; x += 8) {
+        const y = base + Math.sin(x * 0.03 - this.wt * 1.8 + i * 2.1) * amp;
+        if (x === this.labelW) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     }
-    ctx.lineTo(W, y0 + laneH);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(25, 118, 210, 0.78)';
-    ctx.fill();
-    // пяна
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = Math.max(1.5, laneH * 0.03);
-    ctx.beginPath();
-    for (let x = this.labelW; x <= W + 8; x += 8) {
-      const y = base + Math.sin(x * 0.03 - this.wt * 1.8 + i * 2.1) * this.ampNow * 0.7;
-      if (x === this.labelW) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
     // разделителна линия между редовете
     ctx.fillStyle = 'rgba(13, 71, 161, 0.9)';
     ctx.fillRect(this.labelW, y0 + laneH - 1.5, W - this.labelW, 1.5);
+  }
+
+  // Дъното на езерцето (кал с пукнатини), видимо когато водата се оттегли
+  drawMud(i, wk) {
+    const { ctx, W, laneH } = this;
+    const y0 = this.laneTop + i * laneH;
+    const bottom = y0 + laneH;
+    const top = y0 + laneH * 0.56; // там, където беше водата
+    const bed = top;
+    // кал с леко неравен горен ръб
+    ctx.beginPath();
+    ctx.moveTo(this.labelW, bottom);
+    for (let x = this.labelW; x <= W + 10; x += 10) ctx.lineTo(x, top + Math.sin(x * 0.05 + i) * laneH * 0.015);
+    ctx.lineTo(W, bottom);
+    ctx.closePath();
+    ctx.fillStyle = '#c8a27a';
+    ctx.fill();
+    ctx.strokeStyle = '#8d6e4f';
+    ctx.lineWidth = Math.max(1.5, laneH * 0.02);
+    ctx.stroke();
+    const cracks = clamp((0.6 - wk) / 0.6, 0, 1);
+    if (cracks <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = cracks;
+    ctx.strokeStyle = '#6d4c33';
+    ctx.lineWidth = Math.max(1.2, laneH * 0.02);
+    ctx.lineJoin = 'round';
+    const h = bottom - bed;
+    for (let x = this.labelW + 25, k = 0; x < W - 20; x += 64, k++) {
+      const j = ((k * 37) % 17) / 17;
+      ctx.beginPath();
+      ctx.moveTo(x, bed + h * 0.2);
+      ctx.lineTo(x + 10 + j * 8, bed + h * 0.5);
+      ctx.lineTo(x + 4, bed + h * 0.75);
+      ctx.lineTo(x + 16, bed + h * 0.95);
+      ctx.moveTo(x + 10 + j * 8, bed + h * 0.5);
+      ctx.lineTo(x + 26, bed + h * 0.4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Слънце при пресъхването, после облачета и дъжд, който пълни езерцето
+  drawWeather(d, ph) {
+    const { ctx } = this;
+    const s = this.duckS;
+    const { x, y } = this.duckXY(d);
+    const y0 = this.laneTop + d.lane * this.laneH;
+    const top = Math.min(y - s * 0.55, y0 + this.laneH * 0.1);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (ph.sun > 0) {
+      const fs = Math.max(22, s * 0.6);
+      ctx.globalAlpha = ph.sun;
+      ctx.font = `${fs}px sans-serif`;
+      ctx.save();
+      ctx.translate(x + s * 0.9, top);
+      ctx.rotate(this.t * 0.8);
+      drawText(ctx, '☀️', 0, 0);
+      ctx.restore();
+    }
+    if (ph.clouds > 0) {
+      const fs = Math.max(22, s * 0.62);
+      const cy = top - (1 - ph.clouds) * fs * 0.8;
+      const xs = [x - fs * 1.05, x, x + fs * 1.05];
+      // капки дъжд от облачетата до водата
+      if (ph.rain > 0) {
+        ctx.globalAlpha = ph.rain;
+        ctx.strokeStyle = '#1e88e5';
+        ctx.lineWidth = Math.max(1.5, fs * 0.05);
+        ctx.lineCap = 'round';
+        const from = cy + fs * 0.3;
+        const span = Math.max(10, this.surfaceY(d.lane, x) - from);
+        const len = Math.max(5, fs * 0.22);
+        ctx.beginPath();
+        for (let k = 0; k < 16; k++) {
+          const dx = ((k * 53) % 100) / 100 * (xs[2] - xs[0] + fs * 0.6) + xs[0] - fs * 0.3;
+          const dy = ((this.t * 2.2 + k * 0.37) % 1) * span;
+          ctx.moveTo(dx, from + dy);
+          ctx.lineTo(dx - len * 0.15, from + dy + len);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = ph.clouds;
+      ctx.font = `${fs}px sans-serif`;
+      xs.forEach((cx, k) => drawText(ctx, k === 1 ? '🌧️' : '☁️', cx, cy + Math.sin(this.t * 2 + k) * 2));
+    }
+    ctx.restore();
   }
 
   drawObstacles(d) {
@@ -666,6 +849,10 @@ export class Race {
     for (const e of eff) {
       const ic = ICONS[e.type];
       if (ic && !icons.includes(ic)) icons.push(ic);
+      if (e.type === 'drought') {
+        const tt = this.t - e.start;
+        if (tt > 0.8 && tt < 3.2) icons.push('😟');
+      }
     }
     if (icons.length) {
       const bounce = Math.sin(this.t * 8) * s * 0.05;
@@ -826,10 +1013,9 @@ export class Race {
       ctx.font = `600 ${fs2}px system-ui, sans-serif`;
     }
     ctx.fillText(this.info.desc, cx, cy + size * 0.62);
-    if (this.info.obstacles) {
-      const icons = Object.values(OBSTACLES).filter((o) => o.minLevel <= this.level).map((o) => o.icon).join('  ');
-      ctx.font = `${size * 0.3}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
-      drawText(ctx, icons, cx, cy + size * 1.0);
+    if (this.info.newIcons.length) {
+      ctx.font = `800 ${size * 0.28}px system-ui, sans-serif`;
+      drawText(ctx, (this.level > 1 ? 'Ново: ' : '') + this.info.newIcons.join(' '), cx, cy + size * 1.0);
     }
     ctx.restore();
   }
