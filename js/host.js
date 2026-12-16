@@ -358,7 +358,32 @@ export function startHost() {
     race = new Race(canvas, racers.map((p) => ({ id: p.id, name: p.name, image: p.image })), {
       onDuckEvent: (id, text) => send(players.get(id), { t: 'event', text }),
       onFinish: (ranking) => showResults(ranking, level),
-    }, { level });
+    }, { level, luck: luckPlan(racers) });
+  }
+
+  // Тайно „редуване“: за всяко ниво избира кой е наред за победа – някой с по-малко
+  // победи и точки (не миналият победител), и още няколко за стълбичката.
+  // Само наклонява шансовете; в състезанието нищо не личи.
+  function luckPlan(racers) {
+    if (!tour.rounds.length || racers.length < 2) return null; // първото ниво е честно
+    const lastWinner = tour.rounds[tour.rounds.length - 1]?.winnerId;
+    const info = racers.map((p) => {
+      const sc = tour.scores[p.id] || {};
+      return { id: p.id, wins: sc.wins || 0, podiums: sc.podiums || 0, points: sc.points || 0, r: Math.random() };
+    });
+    const pool = info.filter((x) => x.id !== lastWinner);
+    pool.sort((a, b) => a.wins - b.wins || a.points - b.points || a.r - b.r);
+    // от най-нуждаещите се – малко лотария между първите трима
+    const top = pool.filter((x) => x.wins === pool[0].wins).slice(0, 3);
+    const weights = [5, 3, 2].slice(0, top.length);
+    let r = Math.random() * weights.reduce((a, b) => a + b, 0);
+    let fav = top[0];
+    for (let i = 0; i < top.length; i++) { if ((r -= weights[i]) <= 0) { fav = top[i]; break; } }
+    const helped = info.filter((x) => x.id !== fav.id && x.id !== lastWinner)
+      .sort((a, b) => a.podiums - b.podiums || a.points - b.points || a.r - b.r)
+      .slice(0, Math.min(3, Math.max(1, Math.floor(racers.length / 4))))
+      .map((x) => x.id);
+    return { fav: fav.id, helped };
   }
 
   // ---------- Точки и класиране ----------
@@ -393,7 +418,7 @@ export function startHost() {
       sc.places[level] = r.place;
       gained[r.id] = pts;
     }
-    tour.rounds.push({ level, n, winner: ranking[0]?.name });
+    tour.rounds.push({ level, n, winner: ranking[0]?.name, winnerId: ranking[0]?.id });
     tour.level = level + 1;
     save();
     return gained;

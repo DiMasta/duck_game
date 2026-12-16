@@ -30,8 +30,8 @@ const OBSTACLES = {
 // От кое ниво се появява всяка изненада. Всяко ниво добавя нещо ново.
 const EVENT_LEVEL = {
   sleep: 1,
-  fish: 2, thunder: 2,
-  drought: 3,
+  fish: 2,
+  drought: 3, thunder: 3,
   turbo: 4, bread: 4,
   wall: 5, spin: 5,
   frog: 6,
@@ -42,8 +42,8 @@ const EVENT_LEVEL = {
 // Описание на нивата: заглавие, описание и иконки на новото
 const LEVELS = {
   1: ['Загрявка', 'Спокойна вода… но патенцата понякога заспиват', ['😴']],
-  2: ['Рибки и гръмотевици', 'Рибки дърпат назад, а гръмотевична буря връща патенцата', ['🐟', '⛈️']],
-  3: ['Суша', 'Езерцето може да пресъхне… докато не завали дъжд', ['☀️', '🌧️']],
+  2: ['Рибки', 'Внимавай! Рибки дърпат патенцата назад', ['🐟']],
+  3: ['Суша и буря', 'Езерцето може да пресъхне… а гръмотевична буря връща патенцата назад', ['☀️', '🌧️', '⛈️']],
   4: ['Турбо', 'Ракети и трошички ускоряват патенцата', ['🚀', '🍞']],
   5: ['Стенички', 'Стенички препречват пътя — блъскай, докато се счупят! И водовъртежи', ['🧱', '🌀']],
   6: ['Камъни по пътя', 'Жаби, камъни и трошички в езерцето, буря над цялото езеро и голяма вълна', ['🐸', '🪨', '🌊']],
@@ -82,16 +82,22 @@ export class Race {
     this.ctx = canvas.getContext('2d');
     this.cb = cb;
     const order = racers.slice().sort(() => Math.random() - 0.5);
+    // Скрит „късмет“ (от учителския екран): кой е наред да спечели и кой да се качи на стълбичката.
+    // Нищо не е гарантирано – само наклонява зара.
+    const plan = opts.luck || {};
+    const luckOf = (id) => (id === plan.fav ? 1 : (plan.helped || []).includes(id) ? 0.5 : 0);
     this.ducks = order.map((r, i) => {
       const img = new Image();
       img.src = r.image;
+      const luck = luckOf(r.id);
       return {
         id: r.id, name: r.name, img, lane: i, pos: 0, mult: 1, target: 1, retarget: 0,
         effects: [], finished: false, place: 0, bob: Math.random() * Math.PI * 2, v: 0,
-        obstacles: this.makeObstacles(),
+        luck, obstacles: this.makeObstacles(luck),
       };
     });
     this.n = this.ducks.length;
+    this.fav = this.ducks.find((d) => d.luck >= 1) || null;
     this.base = 1 / this.info.duration;
     this.t = 0;
     this.wt = 0; // "време" на вълните (по-бързо на по-високите нива)
@@ -120,7 +126,7 @@ export class Race {
     this.raf = requestAnimationFrame(this._loop);
   }
 
-  makeObstacles() {
+  makeObstacles(luck = 0) {
     const count = this.info.obstacles;
     if (!count) return [];
     const types = Object.keys(OBSTACLES).filter((k) => OBSTACLES[k].minLevel <= this.info.level);
@@ -130,7 +136,7 @@ export class Race {
     // равномерно разпределени отсечки + случайно отместване, за да не се застъпват
     const from = 0.14, to = 0.9, seg = (to - from) / count;
     for (let i = 0; i < count; i++) {
-      const type = Math.random() < 0.28 ? pick(good) : pick(bad);
+      const type = Math.random() < 0.28 + luck * 0.3 ? pick(good) : pick(bad);
       list.push({ type, pos: from + seg * i + rand(0.15, 0.85) * seg, hit: false, hitAt: 0 });
     }
     return list;
@@ -254,7 +260,7 @@ export class Race {
       if (d.finished) continue;
       d.retarget -= dt;
       if (d.retarget <= 0) {
-        d.target = Math.random() < 0.1 ? rand(1.5, 1.9) : rand(0.55, 1.45);
+        d.target = (Math.random() < 0.1 + d.luck * 0.05 ? rand(1.5, 1.9) : rand(0.55, 1.45)) + d.luck * 0.08;
         d.retarget = rand(0.5, 1.4);
       }
       d.mult += (d.target - d.mult) * Math.min(1, dt * 2.5);
@@ -305,7 +311,7 @@ export class Race {
       if (!frozen) {
         const lag = leaderPos - d.pos;
         const rb = 1 + Math.min(lag * 1.6, 0.9); // изоставащите леко наваксват
-        let v = this.base * d.mult * rb * f + extraV;
+        let v = this.base * d.mult * rb * f * this.steer(d, leaderPos) + extraV;
         if (this.firstFinishAt != null && f > 0) v = Math.max(v, this.base * 1.1) * 1.35;
         d.pos = clamp(d.pos + v * dt, 0, 1);
       }
@@ -334,6 +340,47 @@ export class Race {
         this.endAt = this.t + 2.5;
       }
     }
+  }
+
+  // Невидимо „подбутване“: във втората половина любимецът на късмета леко наваксва,
+  // а тези пред него леко се уморяват. Така победителите се редуват, без да личи.
+  steer(d, leaderPos) {
+    const fav = this.fav;
+    if (!fav || fav.finished || this.firstFinishAt != null) return 1;
+    const phase = clamp((leaderPos - 0.45) / 0.4, 0, 1);
+    if (!phase) return 1;
+    if (d === fav) {
+      const others = this.ducks.filter((x) => x !== fav && !x.finished);
+      const best = others.length ? Math.max(...others.map((x) => x.pos)) : 0;
+      const gap = best + 0.03 - fav.pos;
+      return 1 + 0.65 * phase * clamp(gap / 0.12, 0, 1);
+    }
+    if (d.pos > fav.pos) {
+      let k = 1 - 0.22 * phase * (1 - d.luck * 0.5);
+      if (d.pos > 0.92) k *= 0.55; // да не стигне финала преди любимеца
+      return k;
+    }
+    return 1;
+  }
+
+  late() {
+    return Math.max(0, ...this.ducks.map((d) => d.pos)) > 0.55;
+  }
+
+  // кого да сполети лоша изненада: късметлиите по-рядко
+  pickBad(list) {
+    const late = this.late();
+    const c = list.filter((d) => !(d.luck >= 1 && (late || Math.random() < 0.75))
+      && !(d.luck > 0 && d.luck < 1 && Math.random() < 0.5));
+    if (c.length) return pick(c);
+    return late && list.some((d) => d.luck >= 1) ? null : pick(list);
+  }
+
+  // кого да зарадва хубава изненада: късметлиите по-често
+  pickGood(list) {
+    const lucky = list.filter((d) => d.luck > 0);
+    if (lucky.length && Math.random() < 0.55) return pick(lucky);
+    return pick(list);
   }
 
   // Патето се блъска в стеничката; след няколко удара тя се чупи
@@ -403,7 +450,9 @@ export class Race {
     }
     if (!this.finalDone && leader.pos >= 0.86) {
       this.finalDone = true;
-      if (this.n >= 2 && Math.random() < (this.level === 1 ? 0.5 : 0.75)) {
+      const favLeads = this.fav && s[0] === this.fav;
+      const chance = this.fav ? (favLeads ? 0.4 : 0.85) : (this.level === 1 ? 0.5 : 0.75);
+      if (this.n >= 2 && Math.random() < chance) {
         this.finalTwist(s);
         this.nextEvent = this.t + 2.5;
         return;
@@ -430,7 +479,9 @@ export class Race {
       ['storm', s.length >= 2 && this.t > this.stormUntil + 4 ? 1 : 0],
       ['twister', s.length >= 3 ? 1 : 0],
     ];
-    const options = all.filter(([k, w]) => w > 0 && EVENT_LEVEL[k] <= this.level);
+    // новото за това ниво идва по-често, за да се види
+    const options = all.filter(([k, w]) => w > 0 && EVENT_LEVEL[k] <= this.level)
+      .map(([k, w]) => [k, EVENT_LEVEL[k] === this.level && this.level > 1 ? w * 1.8 : w]);
     if (!options.length) return;
     let total = options.reduce((a, o) => a + o[1], 0);
     let r = Math.random() * total;
@@ -439,42 +490,46 @@ export class Race {
 
     switch (kind) {
       case 'turbo': {
-        const d = pick(back);
+        const d = this.pickGood(back.concat(this.fav && back.length > 1 && !this.fav.finished && this.fav !== s[0] ? [this.fav] : []));
         this.addEffect(d, 'turbo', 2.2);
         this.say(`🚀 ТУРБО! ${d.name} полетя напред!`);
         this.tell(d, '🚀 Твоето пате получи ТУРБО!');
         break;
       }
       case 'sleep': {
-        const d = pick(front.slice(0, 3));
+        const d = this.pickBad(front.slice(0, 3));
+        if (!d) break;
         this.addEffect(d, 'sleep', 2.2);
         this.say(`😴 ${d.name} заспа насред водата!`);
         this.tell(d, '😴 О, не! Патето ти заспа!');
         break;
       }
       case 'spin': {
-        const d = pick(front);
+        const d = this.pickBad(front);
+        if (!d) break;
         this.addEffect(d, 'spin', 1.8);
         this.say(`🌀 Водовъртеж завъртя ${d.name}!`);
         this.tell(d, '🌀 Водовъртеж завъртя патето ти!');
         break;
       }
       case 'fish': {
-        const d = pick(front);
+        const d = this.pickBad(front);
+        if (!d) break;
         this.addEffect(d, 'fishback', 0.8, { v: -0.11 / 0.8 });
         this.say(`🐟 Риба дръпна ${d.name} назад!`);
         this.tell(d, '🐟 Риба дръпна патето ти назад!');
         break;
       }
       case 'bread': {
-        const d = pick(s);
+        const d = this.pickGood(s);
         this.addEffect(d, 'bread', 3);
         this.say(`🍞 ${d.name} хапна трошички и ускори!`);
         this.tell(d, '🍞 Патето ти хапна трошички и ускори!');
         break;
       }
       case 'frog': {
-        const d = pick(s);
+        const d = this.pickBad(s);
+        if (!d) break;
         this.addEffect(d, 'frog', 1.6);
         this.say(`🐸 Жаба препречи пътя на ${d.name}!`);
         this.tell(d, '🐸 Жаба спря патето ти!');
@@ -491,7 +546,8 @@ export class Race {
       }
       case 'wall': {
         const pool = wallOk.filter((d) => front.includes(d));
-        const d = pick(pool.length ? pool : wallOk);
+        const d = this.pickBad(pool.length ? pool : wallOk);
+        if (!d) break;
         // колко удара трябват: случайно, на по-високите нива повече
         const need = 2 + Math.floor(Math.random() * Math.min(4, 2 + Math.floor(this.level / 3)));
         d.wall = { pos: Math.min(0.9, d.pos + 0.035), hits: 0, need, bornAt: this.t, shakeAt: -9, brokenAt: 0 };
@@ -501,7 +557,8 @@ export class Race {
       }
       case 'drought': {
         const pool = droughtOk.filter((d) => front.includes(d));
-        const d = pick(pool.length ? pool : droughtOk);
+        const d = this.pickBad(pool.length ? pool : droughtOk);
+        if (!d) break;
         this.addEffect(d, 'drought', DROUGHT_LEN);
         this.say(`☀️ Езерцето на ${d.name} пресъхна!`, 2800);
         this.tell(d, '☀️ О, не! Езерцето ти пресъхна!');
@@ -509,7 +566,8 @@ export class Race {
       }
       case 'thunder': {
         const pool = thunderOk.filter((d) => front.includes(d));
-        const d = pick(pool.length ? pool : thunderOk);
+        const d = this.pickBad(pool.length ? pool : thunderOk);
+        if (!d) break;
         this.addEffect(d, 'thunder', THUNDER_LEN, { nextBolt: 0.35, boltAt: -9, boltSeed: 0 });
         this.say(`⛈️ Гръмотевична буря над езерцето на ${d.name}!`, 2800);
         this.tell(d, '⛈️ Буря! Вълните те връщат назад!');
@@ -518,7 +576,7 @@ export class Race {
       case 'storm': {
         this.stormUntil = this.t + 3.5;
         for (const d of s) {
-          d.target = Math.random() < 0.5 ? rand(0.2, 0.5) : rand(1.5, 2.1);
+          d.target = Math.random() < 0.5 - d.luck * 0.3 ? rand(0.2, 0.5) : rand(1.5, 2.1);
           d.retarget = rand(1.5, 3);
         }
         this.say('⛈️ БУРЯ над цялото езеро! Вълните подмятат всички патета!', 3000);
@@ -553,7 +611,8 @@ export class Race {
   }
 
   finalTwist(s, second = false) {
-    const leader = s[0];
+    // удря водача – освен ако водачът не е любимецът на късмета, тогава преследвача
+    const leader = this.fav && s[0] === this.fav && s.length > 1 ? s[1] : s[0];
     if (second) {
       this.addEffect(leader, 'stun', 1.8);
       this.say(`💫 ${leader.name} се блъсна в шамандура на метри от финала!!!`, 3000);
@@ -569,8 +628,10 @@ export class Race {
       this.say(`🌀 Водовъртеж точно пред финала завъртя ${leader.name}!!!`, 3000);
       this.tell(leader, '🌀 Водовъртеж пред самия финал!');
     }
-    if (this.level >= EVENT_LEVEL.turbo && s.length >= 3 && Math.random() < 0.6) {
-      const d = pick(s.slice(Math.ceil(s.length / 2)));
+    const favBehind = this.fav && this.fav !== s[0] && !this.fav.finished;
+    if (this.level >= EVENT_LEVEL.turbo && s.length >= 3 && Math.random() < (favBehind ? 0.85 : 0.6)) {
+      const backHalf = s.slice(Math.ceil(s.length / 2));
+      const d = this.fav && this.fav !== s[0] && !this.fav.finished && Math.random() < 0.75 ? this.fav : this.pickGood(backHalf);
       this.addEffect(d, 'turbo', 3, { power: 3.4 });
       this.tell(d, '🚀🚀 СУПЕР ТУРБО за твоето пате!');
       setTimeout(() => {
