@@ -48,6 +48,30 @@ function quackOnce(when) {
   o.stop(t0 + 0.25);
 }
 
+// Гръмотевица: шум през нискочестотен филтър
+function rumble(vol = 0.35, dur = 1.3) {
+  if (!ac || muted) return;
+  const t0 = ac.currentTime;
+  const len = Math.floor(ac.sampleRate * dur);
+  const buf = ac.createBuffer(1, len, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { last = last * 0.96 + (Math.random() * 2 - 1) * 0.04; data[i] = last * 6; }
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  const f = ac.createBiquadFilter();
+  f.type = 'lowpass';
+  f.frequency.setValueAtTime(900, t0);
+  f.frequency.exponentialRampToValueAtTime(120, t0 + dur);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(f).connect(g).connect(ac.destination);
+  src.start(t0);
+  src.stop(t0 + dur + 0.05);
+}
+
 export const sfx = {
   beep() { tone(660, 0.18, { type: 'square', vol: 0.12 }); },
   go() { tone(990, 0.5, { type: 'square', vol: 0.12 }); },
@@ -62,6 +86,7 @@ export const sfx = {
   crash() {
     [400, 320, 250, 190, 150].forEach((f, i) => tone(f, 0.12, { type: 'sawtooth', vol: 0.12, when: i * 0.05, slide: f * 0.5 }));
   },
+  thunder() { rumble(); },
   drumroll() {
     if (!ac || muted) return;
     for (let i = 0; i < 28; i++) tone(110 + (i % 2) * 8, 0.09, { type: 'triangle', vol: 0.06 + i * 0.005, when: i * 0.11 });

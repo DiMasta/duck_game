@@ -30,7 +30,7 @@ const OBSTACLES = {
 // От кое ниво се появява всяка изненада. Всяко ниво добавя нещо ново.
 const EVENT_LEVEL = {
   sleep: 1,
-  fish: 2,
+  fish: 2, thunder: 2,
   drought: 3,
   turbo: 4, bread: 4,
   wall: 5, spin: 5,
@@ -42,11 +42,11 @@ const EVENT_LEVEL = {
 // Описание на нивата: заглавие, описание и иконки на новото
 const LEVELS = {
   1: ['Загрявка', 'Спокойна вода… но патенцата понякога заспиват', ['😴']],
-  2: ['Рибки', 'Внимавай! Рибки дърпат патенцата назад', ['🐟']],
+  2: ['Рибки и гръмотевици', 'Рибки дърпат назад, а гръмотевична буря връща патенцата', ['🐟', '⛈️']],
   3: ['Суша', 'Езерцето може да пресъхне… докато не завали дъжд', ['☀️', '🌧️']],
   4: ['Турбо', 'Ракети и трошички ускоряват патенцата', ['🚀', '🍞']],
   5: ['Стенички', 'Стенички препречват пътя — блъскай, докато се счупят! И водовъртежи', ['🧱', '🌀']],
-  6: ['Камъни по пътя', 'Жаби, камъни и трошички в езерцето, буря и голяма вълна', ['🐸', '🪨', '⛈️', '🌊']],
+  6: ['Камъни по пътя', 'Жаби, камъни и трошички в езерцето, буря над цялото езеро и голяма вълна', ['🐸', '🪨', '🌊']],
   7: ['Вихрушка', 'Вълшебни размени, вихрушки, дънери и звезди', ['🌪️', '✨', '🪵', '⭐']],
   8: ['Шампионско ниво', 'Всичко наведнъж, раци и двоен обрат пред финала!', ['🦀', '💫']],
 };
@@ -70,6 +70,7 @@ export function levelInfo(level) {
 }
 
 const DROUGHT_LEN = 6.2; // секунди: пресъхване, суша, дъжд, пълнене
+const THUNDER_LEN = 3.8; // секунди: гръмотевична буря над един ред
 
 export class Race {
   constructor(canvas, racers, cb = {}, opts = {}) {
@@ -219,6 +220,10 @@ export class Race {
     const ampTarget = this.info.waveK * (storm ? 1.7 : 1);
     this.ampK += (ampTarget - this.ampK) * Math.min(1, dt * 2);
     this.ampNow = this.amp * this.ampK;
+    if (storm && this.t - (this.flashAt || 0) > 0.6 && Math.random() < dt * 1.5) {
+      this.flashAt = this.t;
+      sfx.thunder();
+    }
     this.updateParticles(dt);
     if (this.goFlash > 0) this.goFlash -= dt;
 
@@ -268,6 +273,26 @@ export class Race {
             e.rained = true;
             this.say(`🌧️ Дъжд! Езерцето на ${d.name} се пълни отново!`);
             this.tell(d, '🌧️ Вали дъжд — езерцето ти се пълни!');
+          }
+        }
+        else if (e.type === 'thunder') {
+          // бурните вълни връщат патето леко назад, на тласъци
+          const tt = this.t - e.start;
+          f *= 0.15;
+          if (tt > 0.3 && tt < THUNDER_LEN - 0.5) extraV -= (0.05 / 3) * (0.6 + 0.8 * Math.abs(Math.sin(tt * 4)));
+          if (tt >= e.nextBolt && tt < THUNDER_LEN - 0.6) {
+            e.nextBolt = tt + rand(0.45, 0.95);
+            e.boltAt = this.t;
+            e.boltSeed = Math.random() * 1000;
+            e.boltSide = Math.random() < 0.5 ? -1 : 1;
+            sfx.thunder();
+            // пръски там, където удари светкавицата
+            const { x } = this.duckXY(d);
+            const sx = x + e.boltSide * this.duckS * 0.8;
+            const sy = this.surfaceY(d.lane, sx);
+            for (let j = 0; j < 12; j++) {
+              this.particles.push({ x: sx, y: sy, vx: rand(-160, 160), vy: rand(-280, -80), life: rand(0.4, 0.8), r: rand(2, 4.5), c: pick(['#ffffff', '#bbdefb', '#fff59d']) });
+            }
           }
         }
         else if (e.type === 'swap') {
@@ -390,13 +415,16 @@ export class Race {
     const half = Math.max(1, Math.ceil(s.length / 2));
     const front = s.slice(0, half);
     const back = s.length > 1 ? s.slice(half) : s;
-    const droughtOk = s.filter((d) => d.pos < 0.85 && !d.effects.some((e) => e.type === 'drought'));
+    const droughtOk = s.filter((d) => d.pos < 0.85 && !d.effects.some((e) => e.type === 'drought' || e.type === 'thunder'));
+    const thunderOk = s.filter((d) => d.pos > 0.06 && d.pos < 0.85 && !d.effects.some((e) => e.type === 'drought' || e.type === 'thunder' || e.type === 'swap'));
+    const thunders = this.ducks.filter((d) => d.effects.some((e) => e.type === 'thunder')).length;
     const droughts = this.ducks.filter((d) => d.effects.some((e) => e.type === 'drought')).length;
-    const wallOk = s.filter((d) => d.pos < 0.82 && !d.wall && !d.effects.some((e) => e.type === 'drought' || e.type === 'swap'));
+    const wallOk = s.filter((d) => d.pos < 0.82 && !d.wall && !d.effects.some((e) => e.type === 'drought' || e.type === 'thunder' || e.type === 'swap'));
     const all = [
       ['sleep', 2], ['fish', 2], ['turbo', 2.5], ['bread', 2], ['spin', 2], ['frog', 1],
       ['drought', droughtOk.length && droughts < 2 ? 1.6 : 0],
       ['wall', wallOk.length ? 1.6 : 0],
+      ['thunder', thunderOk.length && thunders < 2 ? 1.3 : 0],
       ['bigwave', s.length >= 3 ? 1.3 : 0],
       ['swap', s.length >= 2 && !this.swapUsed && leader.pos > 0.3 && leader.pos < 0.78 ? 1 : 0],
       ['storm', s.length >= 2 && this.t > this.stormUntil + 4 ? 1 : 0],
@@ -479,13 +507,21 @@ export class Race {
         this.tell(d, '☀️ О, не! Езерцето ти пресъхна!');
         break;
       }
+      case 'thunder': {
+        const pool = thunderOk.filter((d) => front.includes(d));
+        const d = pick(pool.length ? pool : thunderOk);
+        this.addEffect(d, 'thunder', THUNDER_LEN, { nextBolt: 0.35, boltAt: -9, boltSeed: 0 });
+        this.say(`⛈️ Гръмотевична буря над езерцето на ${d.name}!`, 2800);
+        this.tell(d, '⛈️ Буря! Вълните те връщат назад!');
+        break;
+      }
       case 'storm': {
         this.stormUntil = this.t + 3.5;
         for (const d of s) {
           d.target = Math.random() < 0.5 ? rand(0.2, 0.5) : rand(1.5, 2.1);
           d.retarget = rand(1.5, 3);
         }
-        this.say('⛈️ БУРЯ! Вълните подмятат всички патета!', 3000);
+        this.say('⛈️ БУРЯ над цялото езеро! Вълните подмятат всички патета!', 3000);
         for (const d of s) this.tell(d, '⛈️ Буря! Дръж се здраво!');
         sfx.boing();
         break;
@@ -590,14 +626,23 @@ export class Race {
     const wk = this.waterLevel(lane);
     const normal = y0 + this.laneH * 0.58;
     const bed = this.bedY(lane);
-    return bed + (normal - bed) * wk + Math.sin(x * 0.022 + t * 2.4 + lane * 1.3) * this.ampNow * wk;
+    const rk = this.rough(lane);
+    let y = bed + (normal - bed) * wk + Math.sin(x * 0.022 + t * (2.4 + rk * 2) + lane * 1.3) * this.ampNow * wk * (1 + rk * 1.6);
+    if (rk) y += Math.sin(x * 0.071 - this.t * 7 + lane) * Math.min(this.laneH * 0.07, this.ampNow * 0.9) * rk;
+    return y;
+  }
+
+  // 0 = спокойна вода, 1 = буря в реда
+  rough(lane) {
+    return this.roughK ? this.roughK[lane] || 0 : 0;
   }
 
   duckXY(d) {
     const x = this.startX + d.pos * (this.finishX - this.startX);
     const ys = this.surfaceY(d.lane, x);
     const wk = this.waterLevel(d.lane);
-    const y = ys - this.duckS * (0.28 + 0.2 * (1 - wk)) + Math.sin(this.t * 3.2 + d.bob) * this.ampNow * 0.35 * wk;
+    const rk = this.rough(d.lane);
+    const y = ys - this.duckS * (0.28 + 0.2 * (1 - wk)) + Math.sin(this.t * (3.2 + rk * 6) + d.bob) * this.ampNow * (0.35 + rk * 0.5) * wk;
     return { x, y };
   }
 
@@ -621,6 +666,18 @@ export class Race {
         droughts.push([d, ph]);
       }
     }
+    // бурни редове (гръмотевична буря)
+    this.roughK = new Array(this.n).fill(0);
+    const thunders = [];
+    for (const d of this.ducks) {
+      const e = d.effects.find((x) => x.type === 'thunder');
+      if (e) {
+        const tt = this.t - e.start;
+        const k = clamp(tt / 0.5, 0, 1) * clamp((THUNDER_LEN - tt) / 0.7, 0, 1);
+        this.roughK[d.lane] = k;
+        thunders.push([d, e, k]);
+      }
+    }
     // вода по редове
     for (let i = 0; i < this.n; i++) this.drawLaneBack(i);
     this.drawLines();
@@ -637,6 +694,12 @@ export class Race {
 
     // слънце, облачета и дъжд над пресъхналите езерца
     for (const [d, ph] of droughts) this.drawWeather(d, ph);
+    for (const [d, e, k] of thunders) this.drawThunder(d, e, k);
+    // светкавици при буря над цялото езеро
+    if (this.flashAt != null && this.t - this.flashAt < 0.2) {
+      ctx.fillStyle = `rgba(255,255,255,${0.45 * (1 - (this.t - this.flashAt) / 0.2)})`;
+      ctx.fillRect(this.labelW, this.laneTop, W - this.labelW, H - this.laneTop);
+    }
 
     // етикети с имената
     this.drawLabels();
@@ -660,6 +723,11 @@ export class Race {
     const y0 = this.laneTop + i * laneH;
     ctx.fillStyle = i % 2 ? '#e1f3fd' : '#eef9ff';
     ctx.fillRect(0, y0, W, laneH);
+    const rk = this.rough(i);
+    if (rk) {
+      ctx.fillStyle = `rgba(45, 60, 100, ${0.32 * rk})`;
+      ctx.fillRect(this.labelW, y0, W - this.labelW, laneH);
+    }
     const wk = this.waterLevel(i);
     const bed = this.bedY(i);
     if (wk < 1) this.drawMud(i, wk);
@@ -672,6 +740,10 @@ export class Race {
     ctx.closePath();
     ctx.fillStyle = i % 2 ? '#47a7df' : '#55b4ea';
     ctx.fill();
+    if (rk) {
+      ctx.fillStyle = `rgba(20, 40, 80, ${0.3 * rk})`;
+      ctx.fill();
+    }
     // голяма вълна - ефект
     if (this.bigWaveAt != null && this.t - this.bigWaveAt < 1.2) {
       const k = (this.t - this.bigWaveAt) / 1.2;
@@ -692,11 +764,13 @@ export class Race {
     if (wk > 0.02) {
       const base = bed + (y0 + laneH * 0.7 - bed) * wk;
       const bottom = bed + (y0 + laneH - bed) * wk;
-      const amp = this.ampNow * 0.7 * wk;
+      const rk = this.rough(i);
+      const amp = this.ampNow * 0.7 * wk * (1 + rk * 1.8);
+      const sp = 1.8 + rk * 3;
       ctx.beginPath();
       ctx.moveTo(this.labelW, bottom);
       for (let x = this.labelW; x <= W + 8; x += 8) {
-        ctx.lineTo(x, base + Math.sin(x * 0.03 - this.wt * 1.8 + i * 2.1) * amp);
+        ctx.lineTo(x, base + Math.sin(x * 0.03 - this.wt * sp + i * 2.1) * amp);
       }
       ctx.lineTo(W, bottom);
       ctx.closePath();
@@ -707,7 +781,7 @@ export class Race {
       ctx.lineWidth = Math.max(1.5, laneH * 0.03);
       ctx.beginPath();
       for (let x = this.labelW; x <= W + 8; x += 8) {
-        const y = base + Math.sin(x * 0.03 - this.wt * 1.8 + i * 2.1) * amp;
+        const y = base + Math.sin(x * 0.03 - this.wt * sp + i * 2.1) * amp;
         if (x === this.labelW) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.stroke();
@@ -864,6 +938,86 @@ export class Race {
     ctx.restore();
   }
 
+  // Тъмни облаци, дъжд и светкавици над един ред
+  drawThunder(d, e, k) {
+    const { ctx, W } = this;
+    const s = this.duckS;
+    const { x, y } = this.duckXY(d);
+    const y0 = this.laneTop + d.lane * this.laneH;
+    const fs = Math.max(20, s * 0.5);
+    const cy = Math.min(y - s * 0.5 - fs * 0.3, y0 + this.laneH * 0.05) - (1 - k) * fs;
+    const xs = [x - fs * 1.4, x - fs * 0.45, x + fs * 0.5, x + fs * 1.45];
+    const water = this.surfaceY(d.lane, x);
+    ctx.save();
+    ctx.globalAlpha = k;
+    // силен дъжд под облаците
+    ctx.strokeStyle = 'rgba(30, 60, 120, 0.8)';
+    ctx.lineWidth = Math.max(1.5, fs * 0.05);
+    ctx.lineCap = 'round';
+    const from = cy + fs * 0.3;
+    const span = Math.max(10, water - from + fs * 0.2);
+    const len = Math.max(6, fs * 0.3);
+    ctx.beginPath();
+    for (let j = 0; j < 26; j++) {
+      const dx = ((j * 37) % 100) / 100 * (xs[3] - xs[0] + fs * 0.6) + xs[0] - fs * 0.3;
+      const dy = ((this.t * 3 + j * 0.29) % 1) * span;
+      ctx.moveTo(dx, from + dy);
+      ctx.lineTo(dx - len * 0.35, from + dy + len);
+    }
+    ctx.stroke();
+    // светкавица
+    const age = this.t - e.boltAt;
+    if (age >= 0 && age < 0.22) {
+      const a = 1 - age / 0.22;
+      ctx.fillStyle = `rgba(255,255,240,${0.35 * a * k})`;
+      ctx.fillRect(this.labelW, y0, W - this.labelW, this.laneH);
+      let seed = e.boltSeed;
+      const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+      // удря водата до патето (не през него)
+      const ex = x + (e.boltSide || 1) * s * 0.8;
+      const ey = this.surfaceY(d.lane, ex);
+      const sx = ex + (rnd() - 0.5) * fs * 0.6;
+      const pts = [[sx, cy + fs * 0.2]];
+      const steps = 5;
+      for (let j = 1; j <= steps; j++) {
+        const k2 = j / steps;
+        const py = cy + fs * 0.2 + (ey - cy - fs * 0.2) * k2;
+        const px = sx + (ex - sx) * k2 + (j === steps ? 0 : (j % 2 ? 1 : -1) * fs * (0.18 + rnd() * 0.2));
+        pts.push([px, py]);
+      }
+      ctx.globalAlpha = k * clamp(a * 1.6, 0, 1);
+      ctx.lineJoin = 'miter';
+      ctx.lineCap = 'butt';
+      for (const [lw, col] of [[Math.max(6, fs * 0.2), '#000'], [Math.max(3, fs * 0.11), '#ffeb3b']]) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        pts.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+        ctx.stroke();
+      }
+      ctx.globalAlpha = k;
+    }
+    // тъмни облаци
+    xs.forEach((cx, j) => this.drawCloud(cx, cy + Math.sin(this.t * 2.5 + j) * 2, fs * (j % 2 ? 0.9 : 1.05)));
+    ctx.restore();
+  }
+
+  drawCloud(cx, cy, w) {
+    const { ctx } = this;
+    ctx.fillStyle = '#4b5563';
+    ctx.strokeStyle = '#1f2937';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx - w * 0.3, cy + w * 0.05, w * 0.28, 0, Math.PI * 2);
+    ctx.arc(cx + w * 0.02, cy - w * 0.12, w * 0.36, 0, Math.PI * 2);
+    ctx.arc(cx + w * 0.34, cy + w * 0.06, w * 0.26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#6b7280';
+    ctx.beginPath();
+    ctx.arc(cx - w * 0.05, cy - w * 0.2, w * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   drawObstacles(d) {
     const { ctx } = this;
     const fs = Math.max(16, this.duckS * 0.5);
@@ -923,6 +1077,8 @@ export class Race {
     if (spin) rot += (this.t - spin.start) * 11;
     const sleep = eff.find((e) => e.type === 'sleep');
     if (sleep) rot += Math.sin(this.t * 2) * 0.15;
+    const rk = this.rough(d.lane);
+    if (rk) rot += Math.sin(this.t * 9 + d.bob) * 0.28 * rk;
     const swap = eff.find((e) => e.type === 'swap');
     if (swap) scale = 1 + Math.sin(clamp((this.t - swap.start) / 1.2, 0, 1) * Math.PI) * 0.35;
 
