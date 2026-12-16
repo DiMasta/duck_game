@@ -1,0 +1,646 @@
+// Състезанието: всяко пате плува в своя ред с анимирани вълни.
+// Победителят е случаен, а по пътя се случват изненадващи обрати.
+
+import { sfx } from './sound.js';
+import { medal } from './ui.js';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeInOut = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2);
+
+const ICONS = {
+  turbo: '🚀', bread: '🍞', sleep: '💤', spin: '🌀', push: '', swap: '✨', fishback: '🐟', wave: '🌊', frog: '🐸',
+};
+
+export class Race {
+  constructor(canvas, racers, cb = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.cb = cb;
+    const order = racers.slice().sort(() => Math.random() - 0.5);
+    this.ducks = order.map((r, i) => {
+      const img = new Image();
+      img.src = r.image;
+      return {
+        id: r.id, name: r.name, img, lane: i, pos: 0, mult: 1, target: 1, retarget: 0,
+        effects: [], finished: false, place: 0, bob: Math.random() * Math.PI * 2, v: 0,
+      };
+    });
+    this.n = this.ducks.length;
+    this.base = 1 / 27; // ~27 секунди за цялото трасе при нормална скорост
+    this.t = 0;
+    this.state = 'countdown';
+    this.cd = 3.6;
+    this.lastCd = 99;
+    this.goFlash = 0;
+    this.order = [];
+    this.banner = null;
+    this.nextEvent = 3.5;
+    this.swapUsed = false;
+    this.finalDone = false;
+    this.firstFinishAt = null;
+    this.endAt = null;
+    this.reported = false;
+    this.particles = [];
+    this.resize();
+    this._onResize = () => this.resize();
+    window.addEventListener('resize', this._onResize);
+    this._last = performance.now();
+    this._loop = (now) => this.loop(now);
+    this.raf = requestAnimationFrame(this._loop);
+  }
+
+  destroy() {
+    this.dead = true;
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('resize', this._onResize);
+  }
+
+  resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth, h = window.innerHeight;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.W = w; this.H = h;
+    this.hdr = Math.max(64, Math.round(h * 0.1));
+    this.labelW = clamp(w * 0.15, 100, 260);
+    // при много патета позволяваме леко застъпване между редовете
+    let top = this.hdr;
+    for (let k = 0; k < 3; k++) {
+      this.laneH = (h - top) / this.n;
+      this.duckS = Math.min(Math.max(this.laneH * 1.25, Math.min(58, this.laneH * 1.8)), 150, w * 0.11);
+      top = this.hdr + Math.max(0, this.duckS * 0.62 - this.laneH * 0.3);
+    }
+    this.laneTop = top;
+    this.laneH = (h - top) / this.n;
+    this.startX = this.labelW + this.duckS * 0.65 + 8;
+    this.finishX = w - Math.max(34, w * 0.03) - this.duckS / 2;
+    this.lineX = this.finishX + this.duckS / 2 + 2;
+    this.amp = Math.min(this.laneH * 0.08, 10);
+  }
+
+  loop(now) {
+    if (this.dead) return;
+    const dt = Math.min(0.05, (now - this._last) / 1000);
+    this._last = now;
+    this.update(dt);
+    this.draw();
+    this.raf = requestAnimationFrame(this._loop);
+  }
+
+  // ---------- Логика ----------
+  addEffect(d, type, dur, extra = {}) {
+    d.effects.push({ type, start: this.t, until: this.t + dur, ...extra });
+  }
+
+  say(text, ms = 2600) {
+    this.banner = { text, start: this.t, until: this.t + ms / 1000 };
+    sfx.event();
+  }
+
+  tell(d, text) {
+    if (this.cb.onDuckEvent) this.cb.onDuckEvent(d.id, text);
+  }
+
+  sorted() {
+    return this.ducks.filter((d) => !d.finished).sort((a, b) => b.pos - a.pos);
+  }
+
+  update(dt) {
+    this.t += dt;
+    this.updateParticles(dt);
+    if (this.goFlash > 0) this.goFlash -= dt;
+
+    if (this.state === 'countdown') {
+      this.cd -= dt;
+      const s = Math.ceil(this.cd);
+      if (s !== this.lastCd && s > 0 && s <= 3) { this.lastCd = s; sfx.beep(); }
+      if (this.cd <= 0) {
+        this.state = 'race';
+        this.goFlash = 0.9;
+        this.raceStart = this.t;
+        sfx.go();
+        if (this.cb.onStart) this.cb.onStart();
+      }
+      return;
+    }
+    if (this.state === 'done') {
+      if (!this.reported && this.t >= this.endAt) {
+        this.reported = true;
+        if (this.cb.onFinish) this.cb.onFinish(this.order.map((d) => ({ id: d.id, name: d.name, image: d.img.src, place: d.place })));
+      }
+      return;
+    }
+
+    const leaderPos = Math.max(...this.ducks.map((d) => d.pos));
+    for (const d of this.ducks) {
+      if (d.finished) continue;
+      d.retarget -= dt;
+      if (d.retarget <= 0) {
+        d.target = Math.random() < 0.1 ? rand(1.5, 1.9) : rand(0.55, 1.45);
+        d.retarget = rand(0.5, 1.4);
+      }
+      d.mult += (d.target - d.mult) * Math.min(1, dt * 2.5);
+
+      let f = 1, extraV = 0, frozen = false;
+      d.effects = d.effects.filter((e) => e.until > this.t);
+      for (const e of d.effects) {
+        if (e.type === 'turbo') f *= e.power || 2.6;
+        else if (e.type === 'bread') f *= 1.7;
+        else if (e.type === 'sleep' || e.type === 'spin' || e.type === 'frog') f = 0;
+        else if (e.type === 'push' || e.type === 'fishback' || e.type === 'wave') extraV += e.v;
+        else if (e.type === 'swap') {
+          frozen = true;
+          const k = clamp((this.t - e.start) / (e.until - e.start), 0, 1);
+          d.pos = e.from + (e.to - e.from) * easeInOut(k);
+        }
+      }
+      const prev = d.pos;
+      if (!frozen) {
+        const lag = leaderPos - d.pos;
+        const rb = 1 + Math.min(lag * 1.6, 0.9); // изоставащите леко наваксват
+        let v = this.base * d.mult * rb * f + extraV;
+        if (this.firstFinishAt != null && f > 0) v = Math.max(v, this.base * 1.1) * 1.35;
+        d.pos = clamp(d.pos + v * dt, 0, 1);
+      }
+      d.v = (d.pos - prev) / Math.max(dt, 0.001);
+      if (d.pos >= 1 && !d.finished) this.finish(d);
+    }
+
+    this.maybeEvent();
+
+    if (this.firstFinishAt != null && this.endAt == null) {
+      const allDone = this.ducks.every((d) => d.finished);
+      if (allDone || this.t - this.firstFinishAt > 9) {
+        for (const d of this.sorted()) {
+          d.finished = true;
+          d.place = this.order.length + 1;
+          this.order.push(d);
+        }
+        this.state = 'done';
+        this.endAt = this.t + 2.5;
+      }
+    }
+  }
+
+  finish(d) {
+    d.finished = true;
+    d.pos = 1;
+    d.effects = [];
+    d.place = this.order.length + 1;
+    this.order.push(d);
+    const { x, y } = this.duckXY(d);
+    this.burst(x, y, d.place === 1 ? 60 : 18, d.place === 1);
+    if (d.place === 1) {
+      this.firstFinishAt = this.t;
+      this.banner = { text: `🏆 ${d.name} ПОБЕДИ! 🏆`, start: this.t, until: this.t + 6 };
+      sfx.fanfare();
+      setTimeout(() => sfx.quack(), 700);
+    } else {
+      sfx.finish();
+    }
+  }
+
+  maybeEvent() {
+    if (this.firstFinishAt != null) return;
+    const s = this.sorted();
+    if (!s.length) return;
+    const leader = s[0];
+
+    // Последен обрат точно преди финала
+    if (!this.finalDone && leader.pos >= 0.86) {
+      this.finalDone = true;
+      if (this.n >= 2 && Math.random() < 0.75) {
+        this.finalTwist(s);
+        this.nextEvent = this.t + 2.5;
+        return;
+      }
+    }
+    if (this.t < this.nextEvent || leader.pos > 0.92) return;
+    this.nextEvent = this.t + rand(2.2, 3.6) * (this.n <= 3 ? 1.3 : 1);
+
+    const half = Math.max(1, Math.ceil(s.length / 2));
+    const front = s.slice(0, half);
+    const back = s.length > 1 ? s.slice(half) : s;
+    const options = [
+      ['turbo', 3], ['sleep', 2], ['spin', 2], ['fish', 2], ['bread', 2], ['frog', 1],
+    ];
+    if (s.length >= 3) options.push(['bigwave', 1.5]);
+    if (s.length >= 2 && !this.swapUsed && leader.pos > 0.3 && leader.pos < 0.78) options.push(['swap', 1.2]);
+    let total = options.reduce((a, o) => a + o[1], 0);
+    let r = Math.random() * total;
+    let kind = options[0][0];
+    for (const [k, w] of options) { if ((r -= w) <= 0) { kind = k; break; } }
+
+    switch (kind) {
+      case 'turbo': {
+        const d = pick(back);
+        this.addEffect(d, 'turbo', 2.2);
+        this.say(`🚀 ТУРБО! ${d.name} полетя напред!`);
+        this.tell(d, '🚀 Твоето пате получи ТУРБО!');
+        break;
+      }
+      case 'sleep': {
+        const d = pick(front.slice(0, 3));
+        this.addEffect(d, 'sleep', 2.2);
+        this.say(`😴 ${d.name} заспа насред водата!`);
+        this.tell(d, '😴 О, не! Патето ти заспа!');
+        break;
+      }
+      case 'spin': {
+        const d = pick(front);
+        this.addEffect(d, 'spin', 1.8);
+        this.say(`🌀 Водовъртеж завъртя ${d.name}!`);
+        this.tell(d, '🌀 Водовъртеж завъртя патето ти!');
+        break;
+      }
+      case 'fish': {
+        const d = pick(front);
+        this.addEffect(d, 'fishback', 0.8, { v: -0.11 / 0.8 });
+        this.say(`🐟 Риба дръпна ${d.name} назад!`);
+        this.tell(d, '🐟 Риба дръпна патето ти назад!');
+        break;
+      }
+      case 'bread': {
+        const d = pick(s);
+        this.addEffect(d, 'bread', 3);
+        this.say(`🍞 ${d.name} хапна трошички и ускори!`);
+        this.tell(d, '🍞 Патето ти хапна трошички и ускори!');
+        break;
+      }
+      case 'frog': {
+        const d = pick(s);
+        this.addEffect(d, 'frog', 1.6);
+        this.say(`🐸 Жаба препречи пътя на ${d.name}!`);
+        this.tell(d, '🐸 Жаба спря патето ти!');
+        break;
+      }
+      case 'bigwave': {
+        for (const d of back) {
+          this.addEffect(d, 'wave', 0.9, { v: 0.08 / 0.9 });
+          this.tell(d, '🌊 Голяма вълна те понесе напред!');
+        }
+        this.say('🌊 ГОЛЯМА ВЪЛНА! Последните се понасят напред!');
+        this.bigWaveAt = this.t;
+        break;
+      }
+      case 'swap': {
+        this.swapUsed = true;
+        const a = s[0], b = s[s.length - 1];
+        this.addEffect(a, 'swap', 1.2, { from: a.pos, to: b.pos });
+        this.addEffect(b, 'swap', 1.2, { from: b.pos, to: a.pos });
+        this.say(`✨ ВЪЛШЕБНА РАЗМЯНА! ${a.name} и ${b.name} си смениха местата!`, 3200);
+        this.tell(a, '✨ Магия! Размени се с последното пате!');
+        this.tell(b, '✨ Магия! Размени се с първото пате!');
+        sfx.boing();
+        break;
+      }
+    }
+  }
+
+  finalTwist(s) {
+    const leader = s[0];
+    if (Math.random() < 0.5) {
+      this.addEffect(leader, 'sleep', 2.6);
+      this.say(`😴 ${leader.name} заспа точно преди финала!!!`, 3000);
+      this.tell(leader, '😴 Патето ти заспа точно преди финала!');
+    } else {
+      this.addEffect(leader, 'spin', 2.4);
+      this.say(`🌀 Водовъртеж точно пред финала завъртя ${leader.name}!!!`, 3000);
+      this.tell(leader, '🌀 Водовъртеж пред самия финал!');
+    }
+    if (s.length >= 3 && Math.random() < 0.6) {
+      const d = pick(s.slice(Math.ceil(s.length / 2)));
+      this.addEffect(d, 'turbo', 3, { power: 3.4 });
+      this.tell(d, '🚀🚀 СУПЕР ТУРБО за твоето пате!');
+      setTimeout(() => {
+        if (!this.dead && this.firstFinishAt == null) this.say(`🚀🚀 ${d.name} включи СУПЕР ТУРБО!`);
+      }, 1400);
+    }
+  }
+
+  // ---------- Частици ----------
+  burst(x, y, count, gold) {
+    const colors = gold ? ['#ffd54f', '#ff7043', '#4fc3f7', '#81c784', '#f06292'] : ['#ffffff', '#b3e5fc'];
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2, sp = rand(60, gold ? 420 : 200);
+      this.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120, life: rand(0.6, 1.4), r: rand(2, gold ? 6 : 4), c: pick(colors) });
+    }
+  }
+
+  updateParticles(dt) {
+    for (const p of this.particles) {
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 500 * dt;
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+    if (this.particles.length > 600) this.particles.splice(0, this.particles.length - 600);
+  }
+
+  // ---------- Рисуване ----------
+  surfaceY(lane, x, t = this.t) {
+    const y0 = this.laneTop + lane * this.laneH;
+    return y0 + this.laneH * 0.58 + Math.sin(x * 0.022 + t * 2.4 + lane * 1.3) * this.amp;
+  }
+
+  duckXY(d) {
+    const x = this.startX + d.pos * (this.finishX - this.startX);
+    const ys = this.surfaceY(d.lane, x);
+    const y = ys - this.duckS * 0.28 + Math.sin(this.t * 3.2 + d.bob) * this.amp * 0.35;
+    return { x, y };
+  }
+
+  draw() {
+    const { ctx, W, H, hdr } = this;
+    ctx.clearRect(0, 0, W, H);
+
+    // небе над първия ред (когато патетата са много)
+    if (this.laneTop > hdr) {
+      ctx.fillStyle = '#eef9ff';
+      ctx.fillRect(this.labelW, hdr, W - this.labelW, this.laneTop - hdr);
+    }
+    // вода по редове
+    for (let i = 0; i < this.n; i++) this.drawLaneBack(i);
+    this.drawLines();
+
+    // патета + предна вълна, ред по ред (отгоре надолу)
+    const byLane = [...this.ducks].sort((a, b) => a.lane - b.lane);
+    const leader = this.state === 'race' ? this.sorted()[0] : null;
+    for (const d of byLane) {
+      this.drawDuck(d, d === leader && this.raceStart != null && this.t - this.raceStart > 1);
+      this.drawLaneFront(d.lane);
+    }
+
+    // етикети с имената
+    this.drawLabels();
+
+    // частици
+    for (const p of this.particles) {
+      ctx.globalAlpha = clamp(p.life, 0, 1);
+      ctx.fillStyle = p.c;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    this.drawHeader();
+    if (this.state === 'countdown' || this.goFlash > 0) this.drawCountdown();
+  }
+
+  drawLaneBack(i) {
+    const { ctx, W, laneH } = this;
+    const y0 = this.laneTop + i * laneH;
+    ctx.fillStyle = i % 2 ? '#e1f3fd' : '#eef9ff';
+    ctx.fillRect(0, y0, W, laneH);
+    ctx.beginPath();
+    ctx.moveTo(this.labelW, y0 + laneH);
+    for (let x = this.labelW; x <= W + 8; x += 8) ctx.lineTo(x, this.surfaceY(i, x));
+    ctx.lineTo(W, y0 + laneH);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 ? '#47a7df' : '#55b4ea';
+    ctx.fill();
+    // голяма вълна - ефект
+    if (this.bigWaveAt != null && this.t - this.bigWaveAt < 1.2) {
+      const k = (this.t - this.bigWaveAt) / 1.2;
+      const wx = this.labelW + k * (W - this.labelW);
+      const g = ctx.createLinearGradient(wx - 160, 0, wx, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(1, 'rgba(255,255,255,0.7)');
+      ctx.fillStyle = g;
+      ctx.fillRect(wx - 160, y0, 160, laneH);
+    }
+  }
+
+  drawLaneFront(i) {
+    const { ctx, W, laneH } = this;
+    const y0 = this.laneTop + i * laneH;
+    const base = y0 + laneH * 0.7;
+    ctx.beginPath();
+    ctx.moveTo(this.labelW, y0 + laneH);
+    for (let x = this.labelW; x <= W + 8; x += 8) {
+      ctx.lineTo(x, base + Math.sin(x * 0.03 - this.t * 1.8 + i * 2.1) * this.amp * 0.7);
+    }
+    ctx.lineTo(W, y0 + laneH);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(25, 118, 210, 0.78)';
+    ctx.fill();
+    // пяна
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = Math.max(1.5, laneH * 0.03);
+    ctx.beginPath();
+    for (let x = this.labelW; x <= W + 8; x += 8) {
+      const y = base + Math.sin(x * 0.03 - this.t * 1.8 + i * 2.1) * this.amp * 0.7;
+      if (x === this.labelW) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    // разделителна линия между редовете
+    ctx.fillStyle = 'rgba(13, 71, 161, 0.9)';
+    ctx.fillRect(this.labelW, y0 + laneH - 1.5, W - this.labelW, 1.5);
+  }
+
+  drawLines() {
+    const { ctx, H, hdr } = this;
+    // старт
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    const sx = this.startX + this.duckS / 2;
+    ctx.moveTo(sx, hdr);
+    ctx.lineTo(sx, H);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // финал (шах)
+    const sq = 10;
+    for (let y = hdr, r = 0; y < H; y += sq, r++) {
+      for (let c = 0; c < 2; c++) {
+        ctx.fillStyle = (r + c) % 2 ? '#000' : '#fff';
+        ctx.fillRect(this.lineX + c * sq, y, sq, sq);
+      }
+    }
+  }
+
+  drawDuck(d, isLeader) {
+    const { ctx } = this;
+    const s = this.duckS;
+    const { x, y } = this.duckXY(d);
+    const slope = Math.cos(x * 0.022 + this.t * 2.4 + d.lane * 1.3) * this.amp * 0.022;
+    let rot = Math.atan(slope) * 0.9;
+    let scale = 1;
+    const eff = d.effects;
+    const spin = eff.find((e) => e.type === 'spin');
+    if (spin) rot += (this.t - spin.start) * 11;
+    const sleep = eff.find((e) => e.type === 'sleep');
+    if (sleep) rot += Math.sin(this.t * 2) * 0.15;
+    const swap = eff.find((e) => e.type === 'swap');
+    if (swap) scale = 1 + Math.sin(clamp((this.t - swap.start) / 1.2, 0, 1) * Math.PI) * 0.35;
+
+    // пръски зад бързите патета
+    if (d.v > this.base * 1.6 && Math.random() < 0.6) {
+      this.particles.push({ x: x - s * 0.45, y: y + s * 0.3, vx: rand(-120, -40), vy: rand(-140, -40), life: rand(0.3, 0.6), r: rand(1.5, 3.5), c: '#ffffff' });
+    }
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    if (d.img.complete && d.img.naturalWidth) {
+      ctx.drawImage(d.img, -s / 2, -s / 2, s, s);
+    } else {
+      ctx.fillStyle = '#ffeb3b';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = s * 0.05;
+      ctx.beginPath();
+      ctx.arc(0, 0, s / 2 - ctx.lineWidth / 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // иконки над патето
+    const fs = Math.max(14, s * 0.42);
+    ctx.font = `${fs}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const icons = [];
+    for (const e of eff) {
+      const ic = ICONS[e.type];
+      if (ic && !icons.includes(ic)) icons.push(ic);
+    }
+    if (icons.length) {
+      const bounce = Math.sin(this.t * 8) * s * 0.05;
+      ctx.fillText(icons.join(''), x + s * 0.45, y - s * 0.45 + bounce);
+    }
+    if (eff.some((e) => e.type === 'turbo')) {
+      ctx.fillText('🔥', x - s * 0.62, y + s * 0.1);
+    }
+    if (isLeader) {
+      ctx.fillText('👑', x, y - s * 0.62 + Math.sin(this.t * 4) * 2);
+    }
+    if (d.finished && d.place) {
+      const r = Math.max(10, s * 0.2);
+      const bx = x - s * 0.42, by = y - s * 0.42;
+      ctx.fillStyle = d.place === 1 ? '#ffd54f' : d.place === 2 ? '#e0e0e0' : d.place === 3 ? '#ffab91' : '#ffffff';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#000';
+      ctx.font = `bold ${r * 1.1}px system-ui, sans-serif`;
+      ctx.fillText(String(d.place), bx, by + 1);
+    }
+  }
+
+  drawLabels() {
+    const { ctx, laneH, labelW } = this;
+    const fs = clamp(laneH * 0.34, 11, 30);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    for (const d of this.ducks) {
+      const y0 = this.laneTop + d.lane * laneH;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, y0, labelW, laneH);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, y0 + laneH - 1, labelW, 1);
+      let label = d.name;
+      if (d.finished && d.place <= 3) label = medal(d.place) + ' ' + label;
+      else if (d.finished) label = d.place + '. ' + label;
+      ctx.font = `bold ${fs}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+      let txt = label;
+      while (ctx.measureText(txt).width > labelW - 16 && txt.length > 2) txt = txt.slice(0, -2) + '…';
+      ctx.fillText(txt, 10, y0 + laneH / 2);
+    }
+    ctx.fillStyle = '#000';
+    ctx.fillRect(labelW - 3, this.hdr, 3, this.H - this.hdr);
+  }
+
+  drawHeader() {
+    const { ctx, W, hdr } = this;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, hdr);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, hdr - 3, W, 3);
+    ctx.textBaseline = 'middle';
+    const emoji = 'system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+
+    let text = '';
+    let big = false;
+    if (this.banner && this.t < this.banner.until) {
+      text = this.banner.text;
+      big = true;
+    } else if (this.state === 'countdown') {
+      text = 'Готови… ';
+    } else if (this.state === 'race') {
+      const l = this.sorted()[0];
+      text = l ? `👑 Води: ${l.name}` : '';
+    } else if (this.state === 'done') {
+      text = '🏁 Край на състезанието!';
+    }
+
+    ctx.textAlign = 'left';
+    ctx.font = `bold ${Math.min(hdr * 0.32, 26)}px ${emoji}`;
+    ctx.fillText('🦆 Патешко', 12, hdr * 0.36);
+    ctx.fillText('състезание', 12, hdr * 0.7);
+
+    if (text) {
+      let fs = hdr * (big ? 0.56 : 0.44);
+      ctx.font = `bold ${fs}px ${emoji}`;
+      const maxW = W - this.labelW - 30;
+      while (ctx.measureText(text).width > maxW && fs > 12) {
+        fs -= 2;
+        ctx.font = `bold ${fs}px ${emoji}`;
+      }
+      ctx.textAlign = 'center';
+      const cx = this.labelW + (W - this.labelW) / 2;
+      if (big) {
+        const k = clamp((this.t - this.banner.start) * 6, 0, 1);
+        const pulse = 1 + (1 - k) * 0.3;
+        ctx.save();
+        ctx.translate(cx, hdr / 2);
+        ctx.scale(pulse, pulse);
+        ctx.fillStyle = '#000';
+        ctx.fillText(text, 0, 2);
+        ctx.restore();
+      } else {
+        ctx.fillText(text, cx, hdr / 2 + 2);
+      }
+    }
+  }
+
+  drawCountdown() {
+    const { ctx, W, H } = this;
+    let label, k;
+    if (this.state === 'countdown') {
+      const s = Math.ceil(this.cd);
+      if (s > 3) return;
+      label = String(s);
+      k = this.cd - Math.floor(this.cd);
+    } else {
+      label = 'СТАРТ!';
+      k = clamp(this.goFlash / 0.9, 0, 1);
+    }
+    ctx.fillStyle = `rgba(255,255,255,${this.state === 'countdown' ? 0.55 : 0.4 * k})`;
+    ctx.fillRect(0, this.hdr, W, H - this.hdr);
+    const size = Math.min(W, H) * 0.3 * (0.8 + k * 0.4);
+    ctx.save();
+    ctx.globalAlpha = this.state === 'countdown' ? 1 : k;
+    ctx.font = `900 ${label.length > 2 ? size * 0.55 : size}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = size * 0.06;
+    ctx.strokeStyle = '#fff';
+    ctx.strokeText(label, W / 2, H / 2 + this.hdr / 2);
+    ctx.fillStyle = '#000';
+    ctx.fillText(label, W / 2, H / 2 + this.hdr / 2);
+    ctx.restore();
+  }
+}

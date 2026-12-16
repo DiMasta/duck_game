@@ -1,0 +1,65 @@
+// Прости звуци, генерирани с WebAudio (без файлове).
+
+let ac = null;
+export let muted = false;
+
+export function unlockAudio() {
+  try {
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state === 'suspended') ac.resume();
+  } catch (e) { /* няма звук */ }
+}
+
+export function setMuted(m) { muted = m; }
+
+function tone(freq, dur, { type = 'sine', vol = 0.18, when = 0, slide = null } = {}) {
+  if (!ac || muted) return;
+  const t0 = ac.currentTime + when;
+  const o = ac.createOscillator();
+  const g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(t0);
+  o.stop(t0 + dur + 0.05);
+}
+
+function quackOnce(when) {
+  if (!ac || muted) return;
+  const t0 = ac.currentTime + when;
+  const o = ac.createOscillator();
+  const f = ac.createBiquadFilter();
+  const g = ac.createGain();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(520, t0);
+  o.frequency.exponentialRampToValueAtTime(260, t0 + 0.18);
+  f.type = 'bandpass';
+  f.frequency.value = 1100;
+  f.Q.value = 3;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(0.35, t0 + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
+  o.connect(f).connect(g).connect(ac.destination);
+  o.start(t0);
+  o.stop(t0 + 0.25);
+}
+
+export const sfx = {
+  beep() { tone(660, 0.18, { type: 'square', vol: 0.12 }); },
+  go() { tone(990, 0.5, { type: 'square', vol: 0.12 }); },
+  event() {
+    tone(500, 0.12, { type: 'triangle', vol: 0.2 });
+    tone(800, 0.18, { type: 'triangle', vol: 0.2, when: 0.1 });
+  },
+  boing() { tone(220, 0.35, { type: 'sine', vol: 0.25, slide: 660 }); },
+  finish() { tone(880, 0.15, { type: 'triangle', vol: 0.18 }); },
+  quack() { quackOnce(0); quackOnce(0.26); },
+  fanfare() {
+    const notes = [523, 659, 784, 1046];
+    notes.forEach((n, i) => tone(n, i === 3 ? 0.6 : 0.16, { type: 'square', vol: 0.1, when: i * 0.15 }));
+  },
+};

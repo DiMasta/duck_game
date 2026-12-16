@@ -1,0 +1,285 @@
+// Екранът на детето: име -> рисуване на патето -> чакане -> състезание -> резултат.
+
+import { el, show, toast, ordinal, medal, cleanName } from './ui.js';
+import { PREFIX, peerOptions, uid, NET_ERRORS } from './net.js';
+import { Painter } from './paint.js';
+
+const KEY = 'duckgame-player';
+
+function loadStore(code) {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { s = null; }
+  if (!s || s.code !== code) {
+    s = { code, id: s?.id || uid(), name: s?.name || '', image: null, paint: null, ready: false };
+  }
+  if (!s.id) s.id = uid();
+  return s;
+}
+
+export function startPlayer(code) {
+  const store = loadStore(code);
+  const save = () => {
+    try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {
+      try { localStorage.setItem(KEY, JSON.stringify({ ...store, paint: null })); } catch (e2) { /* ignore */ }
+    }
+  };
+  save();
+
+  let peer = null;
+  let conn = null;
+  let connected = false;
+  let retryTimer = null;
+  let screen = '';
+  let painter = null;
+  let paintView = null;
+  let everConnected = false;
+
+  const statusBar = el('div', { class: 'status-bar' });
+  document.body.append(statusBar);
+  function setStatus(text, kind = '') {
+    statusBar.textContent = text;
+    statusBar.className = 'status-bar ' + kind + (text ? ' on' : '');
+  }
+
+  // ---------- Мрежа ----------
+  function scheduleRetry(ms) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, ms);
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    if (peer && !peer.destroyed && peer.open) { openConn(); return; }
+    if (peer && !peer.destroyed && peer.disconnected) { try { peer.reconnect(); } catch (e) { /* ignore */ } scheduleRetry(4000); return; }
+    if (peer && !peer.destroyed) { scheduleRetry(3000); return; }
+    const p = new Peer(peerOptions());
+    peer = p;
+    setStatus(everConnected ? 'Свързвам се отново…' : 'Свързване с играта…', 'warn');
+    p.on('open', () => { if (p === peer) openConn(); });
+    p.on('disconnected', () => {
+      if (p !== peer || p.destroyed) return;
+      setTimeout(() => { if (p === peer && !p.destroyed && p.disconnected) { try { p.reconnect(); } catch (e) { /* ignore */ } } }, 1500);
+    });
+    p.on('error', (err) => {
+      if (p !== peer) return;
+      console.warn('peer error', err.type, err);
+      if (err.type === 'peer-unavailable') {
+        setStatus(`Не намирам игра с код ${code}. Провери кода или изчакай учителя… 🔄`, 'bad');
+        scheduleRetry(3000);
+      } else if (NET_ERRORS.includes(err.type)) {
+        setStatus('Няма връзка с интернет. Опитвам пак…', 'bad');
+        p.destroy();
+        scheduleRetry(3000);
+      }
+    });
+  }
+
+  function openConn() {
+    if (conn && conn.open) return;
+    const c = peer.connect(PREFIX + code, { reliable: true });
+    conn = c;
+    const timeout = setTimeout(() => {
+      if (c === conn && !c.open) {
+        try { c.close(); } catch (e) { /* ignore */ }
+        setStatus('Не успявам да се свържа. Опитвам пак…', 'bad');
+        scheduleRetry(1000);
+      }
+    }, 12000);
+    c.on('open', () => {
+      clearTimeout(timeout);
+      if (c !== conn) return;
+      connected = true;
+      everConnected = true;
+      setStatus('');
+      sayHello();
+    });
+    c.on('data', onData);
+    const lost = () => {
+      clearTimeout(timeout);
+      if (c !== conn) return;
+      connected = false;
+      conn = null;
+      if (screen === 'kicked') return;
+      setStatus('Връзката прекъсна. Свързвам се отново…', 'bad');
+      scheduleRetry(2000);
+    };
+    c.on('close', lost);
+    c.on('error', lost);
+  }
+
+  function send(msg) {
+    if (connected && conn && conn.open) {
+      try { conn.send(msg); return true; } catch (e) { console.warn(e); }
+    }
+    return false;
+  }
+
+  function sayHello() {
+    if (!store.name) return;
+    send({ t: 'hello', id: store.id, name: store.name, image: store.ready ? store.image : null });
+  }
+
+  function onData(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    switch (msg.t) {
+      case 'welcome':
+        if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result')) renderRace();
+        break;
+      case 'saved':
+        break;
+      case 'race':
+        if (store.ready) renderRace();
+        else toast('Състезанието започна без теб 😢 Довърши патето за следващото!', 5000);
+        break;
+      case 'event':
+        if (screen === 'race') showEvent(msg.text);
+        break;
+      case 'result':
+        if (store.ready) renderResult(msg.place, msg.total);
+        break;
+      case 'lobby':
+        if (screen === 'race' || screen === 'result') renderWait();
+        break;
+      case 'kicked':
+        store.id = uid();
+        store.name = '';
+        store.image = null;
+        store.paint = null;
+        store.ready = false;
+        save();
+        renderKicked();
+        break;
+    }
+  }
+
+  // ---------- Екрани ----------
+  function renderName() {
+    screen = 'name';
+    const input = el('input', {
+      class: 'input big-input', type: 'text', maxlength: 16, placeholder: 'Твоето име',
+      value: store.name || '', autocomplete: 'off', autocapitalize: 'words', enterkeyhint: 'go',
+    });
+    const go = () => {
+      const name = cleanName(input.value);
+      if (!name) { input.focus(); toast('Напиши си името 🙂'); return; }
+      store.name = name;
+      save();
+      sayHello();
+      renderDraw();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+    show(el('div', { class: 'screen center narrow' },
+      el('div', { class: 'big-emoji' }, '🦆'),
+      el('h1', {}, 'Как се казваш?'),
+      input,
+      el('button', { class: 'btn big', onclick: go }, 'Напред ➜'),
+    ));
+    setTimeout(() => input.focus(), 50);
+  }
+
+  function ensurePainter() {
+    if (painter) return;
+    painter = new Painter();
+    let t = null;
+    painter.onChange = () => {
+      clearTimeout(t);
+      t = setTimeout(() => { store.paint = painter.savePaint(); save(); }, 800);
+    };
+    if (store.paint) painter.loadPaint(store.paint);
+    paintView = painter.mountUI();
+  }
+
+  function renderDraw() {
+    screen = 'draw';
+    ensurePainter();
+    const done = () => {
+      store.image = painter.exportImage();
+      store.paint = painter.savePaint();
+      store.ready = true;
+      save();
+      if (!send({ t: 'drawing', image: store.image })) {
+        toast('Ще изпратя патето, когато връзката се появи.');
+      }
+      renderWait();
+    };
+    show(el('div', { class: 'screen draw-screen' },
+      el('div', { class: 'draw-head' },
+        el('h1', {}, `Нарисувай патето си, ${store.name}!`),
+        el('button', { class: 'btn link', onclick: renderName }, '✏️ Смени името'),
+      ),
+      paintView,
+      el('div', { class: 'draw-foot' },
+        el('button', { class: 'btn big primary', onclick: done }, 'Готово ✔'),
+      ),
+    ));
+  }
+
+  function renderWait() {
+    screen = 'wait';
+    show(el('div', { class: 'screen center' },
+      el('img', { class: 'my-duck bob', src: store.image, alt: '' }),
+      el('h1', {}, `Браво, ${store.name}! 🎉`),
+      el('p', { class: 'lead' }, 'Патето ти е готово. Изчакай учителя да пусне състезанието.'),
+      el('button', {
+        class: 'btn', onclick: () => {
+          store.ready = false;
+          save();
+          send({ t: 'unready' });
+          renderDraw();
+        },
+      }, '🎨 Промени рисунката'),
+    ));
+  }
+
+  let eventBox = null;
+  let eventTimer = null;
+  function renderRace() {
+    screen = 'race';
+    eventBox = el('div', { class: 'event-box' });
+    show(el('div', { class: 'screen center' },
+      el('h1', {}, '📺 Гледай големия екран!'),
+      el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
+      el('p', { class: 'lead' }, 'Твоето пате плува! Стискай палци! 🤞'),
+      eventBox,
+    ));
+  }
+
+  function showEvent(text) {
+    if (!eventBox) return;
+    eventBox.textContent = text;
+    eventBox.classList.remove('pop');
+    void eventBox.offsetWidth;
+    eventBox.classList.add('pop');
+    if (navigator.vibrate) navigator.vibrate(200);
+    clearTimeout(eventTimer);
+    eventTimer = setTimeout(() => { if (eventBox) eventBox.textContent = ''; }, 3500);
+  }
+
+  function renderResult(place, total) {
+    screen = 'result';
+    const title = place === 1 ? 'ПОБЕДИ! 🏆' : `${ordinal(place)} място`;
+    show(el('div', { class: 'screen center' + (place === 1 ? ' winner' : '') },
+      el('div', { class: 'big-emoji' }, medal(place)),
+      el('h1', {}, title),
+      el('img', { class: 'my-duck', src: store.image, alt: '' }),
+      el('p', { class: 'lead' }, place <= 3 ? `Страхотно, ${store.name}!` : `Браво, ${store.name}! Следващия път може да е твоят ред! 🍀`),
+      el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета`),
+    ));
+  }
+
+  function renderKicked() {
+    screen = 'kicked';
+    try { conn && conn.close(); } catch (e) { /* ignore */ }
+    show(el('div', { class: 'screen center' },
+      el('div', { class: 'big-emoji' }, '👋'),
+      el('h1', {}, 'Излезе от играта'),
+      el('button', { class: 'btn big', onclick: () => location.reload() }, 'Влез отново'),
+    ));
+  }
+
+  // старт
+  if (!store.name) renderName();
+  else if (store.ready && store.image) renderWait();
+  else renderDraw();
+  connect();
+}
