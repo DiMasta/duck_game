@@ -33,7 +33,8 @@ const EVENT_LEVEL = {
   fish: 2,
   drought: 3,
   turbo: 4, bread: 4,
-  spin: 5, frog: 5,
+  wall: 5, spin: 5,
+  frog: 6,
   bigwave: 6, storm: 6,
   swap: 7, twister: 7,
 };
@@ -44,8 +45,8 @@ const LEVELS = {
   2: ['Рибки', 'Внимавай! Рибки дърпат патенцата назад', ['🐟']],
   3: ['Суша', 'Езерцето може да пресъхне… докато не завали дъжд', ['☀️', '🌧️']],
   4: ['Турбо', 'Ракети и трошички ускоряват патенцата', ['🚀', '🍞']],
-  5: ['Водовъртежи', 'Водовъртежи и жаби спират патенцата', ['🌀', '🐸']],
-  6: ['Камъни по пътя', 'Камъни и трошички в езерцето, буря и голяма вълна', ['🪨', '⛈️', '🌊']],
+  5: ['Стенички', 'Стенички препречват пътя — блъскай, докато се счупят! И водовъртежи', ['🧱', '🌀']],
+  6: ['Камъни по пътя', 'Жаби, камъни и трошички в езерцето, буря и голяма вълна', ['🐸', '🪨', '⛈️', '🌊']],
   7: ['Вихрушка', 'Вълшебни размени, вихрушки, дънери и звезди', ['🌪️', '✨', '🪵', '⭐']],
   8: ['Шампионско ниво', 'Всичко наведнъж, раци и двоен обрат пред финала!', ['🦀', '💫']],
 };
@@ -194,6 +195,7 @@ export class Race {
 
   // ---------- Логика ----------
   addEffect(d, type, dur, extra = {}) {
+    if (type === 'swap') d.wall = null; // вълшебството прескача стеничката
     d.effects.push({ type, start: this.t, until: this.t + dur, ...extra });
   }
 
@@ -288,6 +290,8 @@ export class Race {
           if (!ob.hit && prev < ob.pos && d.pos >= ob.pos) this.hitObstacle(d, ob);
         }
       }
+      if (d.wall && !d.wall.brokenAt && d.pos >= d.wall.pos) this.hitWall(d);
+      if (d.wall && d.wall.brokenAt && this.t - d.wall.brokenAt > 1) d.wall = null;
       if (d.pos >= 1 && !d.finished) this.finish(d);
     }
 
@@ -307,10 +311,43 @@ export class Race {
     }
   }
 
+  // Патето се блъска в стеничката; след няколко удара тя се чупи
+  hitWall(d) {
+    const w = d.wall;
+    d.pos = w.pos;
+    w.hits++;
+    w.shakeAt = this.t;
+    const { x, y } = this.duckXY(d);
+    const wx = x + this.duckS * 0.5;
+    if (w.hits >= w.need) {
+      w.brokenAt = this.t;
+      for (let i = 0; i < 26; i++) {
+        this.particles.push({
+          x: wx, y: y + rand(-this.duckS * 0.4, this.duckS * 0.4), vx: rand(40, 320), vy: rand(-320, 40),
+          life: rand(0.6, 1.2), r: rand(3, 7), c: pick(['#c0392b', '#a93226', '#d35400', '#ecf0f1']),
+        });
+      }
+      this.say(`💥 ${d.name} счупи стеничката!`);
+      this.tell(d, '💥 Счупи стеничката! Напред!');
+      this.addEffect(d, 'turbo', 0.8, { power: 1.6 });
+      sfx.crash();
+    } else {
+      // отскача назад и се "съвзема" за случайно време преди следващия удар
+      this.addEffect(d, 'push', 0.3, { v: -0.014 / 0.3 });
+      this.addEffect(d, 'stun', rand(0.15, 0.9));
+      for (let i = 0; i < 8; i++) {
+        this.particles.push({ x: wx, y: y + rand(-10, 10), vx: rand(-120, 20), vy: rand(-180, -40), life: rand(0.3, 0.6), r: rand(2, 4), c: '#c0392b' });
+      }
+      this.tell(d, '💥 Бум! Блъскай пак!');
+      sfx.thump();
+    }
+  }
+
   finish(d) {
     d.finished = true;
     d.pos = 1;
     d.effects = [];
+    d.wall = null;
     d.place = this.order.length + 1;
     this.order.push(d);
     const { x, y } = this.duckXY(d);
@@ -355,9 +392,11 @@ export class Race {
     const back = s.length > 1 ? s.slice(half) : s;
     const droughtOk = s.filter((d) => d.pos < 0.85 && !d.effects.some((e) => e.type === 'drought'));
     const droughts = this.ducks.filter((d) => d.effects.some((e) => e.type === 'drought')).length;
+    const wallOk = s.filter((d) => d.pos < 0.82 && !d.wall && !d.effects.some((e) => e.type === 'drought' || e.type === 'swap'));
     const all = [
       ['sleep', 2], ['fish', 2], ['turbo', 2.5], ['bread', 2], ['spin', 2], ['frog', 1],
       ['drought', droughtOk.length && droughts < 2 ? 1.6 : 0],
+      ['wall', wallOk.length ? 1.6 : 0],
       ['bigwave', s.length >= 3 ? 1.3 : 0],
       ['swap', s.length >= 2 && !this.swapUsed && leader.pos > 0.3 && leader.pos < 0.78 ? 1 : 0],
       ['storm', s.length >= 2 && this.t > this.stormUntil + 4 ? 1 : 0],
@@ -420,6 +459,16 @@ export class Race {
         }
         this.say('🌊 ГОЛЯМА ВЪЛНА! Последните се понасят напред!');
         this.bigWaveAt = this.t;
+        break;
+      }
+      case 'wall': {
+        const pool = wallOk.filter((d) => front.includes(d));
+        const d = pick(pool.length ? pool : wallOk);
+        // колко удара трябват: случайно, на по-високите нива повече
+        const need = 2 + Math.floor(Math.random() * Math.min(4, 2 + Math.floor(this.level / 3)));
+        d.wall = { pos: Math.min(0.9, d.pos + 0.035), hits: 0, need, bornAt: this.t, shakeAt: -9, brokenAt: 0 };
+        this.say(`🧱 Стеничка препречи пътя на ${d.name}!`, 2800);
+        this.tell(d, '🧱 Стеничка! Блъскай, докато я счупиш!');
         break;
       }
       case 'drought': {
@@ -583,6 +632,7 @@ export class Race {
       this.drawObstacles(d);
       this.drawDuck(d, d === leader && this.raceStart != null && this.t - this.raceStart > 1);
       this.drawLaneFront(d.lane);
+      if (d.wall) this.drawWall(d);
     }
 
     // слънце, облачета и дъжд над пресъхналите езерца
@@ -665,6 +715,64 @@ export class Race {
     // разделителна линия между редовете
     ctx.fillStyle = 'rgba(13, 71, 161, 0.9)';
     ctx.fillRect(this.labelW, y0 + laneH - 1.5, W - this.labelW, 1.5);
+  }
+
+  // Тухлена стеничка през целия ред, пред патето
+  drawWall(d) {
+    const { ctx, laneH } = this;
+    const w = d.wall;
+    const S = this.duckS;
+    const y0 = this.laneTop + d.lane * laneH;
+    const top = y0 - Math.max(0, S - laneH) * 0.7;
+    const bottom = y0 + laneH;
+    const ww = Math.max(14, S * 0.26);
+    let x = this.startX + w.pos * (this.finishX - this.startX) + S * 0.5 + 1;
+    const grow = clamp((this.t - w.bornAt) / 0.35, 0, 1); // изниква отдолу нагоре
+    const since = this.t - w.shakeAt;
+    if (since < 0.3) x += Math.sin(since * 60) * 4 * (1 - since / 0.3);
+    let alpha = 1;
+    if (w.brokenAt) {
+      alpha = clamp(1 - (this.t - w.brokenAt) / 0.25, 0, 1);
+      if (alpha <= 0) return;
+    }
+    const h = (bottom - top) * grow;
+    const yt = bottom - h;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.rect(x, yt, ww, h);
+    ctx.clip();
+    ctx.fillStyle = '#ecebe6'; // хоросан
+    ctx.fillRect(x, yt, ww, h);
+    const bh = Math.max(7, ww * 0.42);
+    const gap = Math.max(1.5, ww * 0.07);
+    for (let r = 0, yy = bottom; yy > yt - bh; r++, yy -= bh) {
+      const off = r % 2 ? -ww / 2 : 0;
+      for (let bx = x + off; bx < x + ww; bx += ww) {
+        ctx.fillStyle = (r + Math.round((bx - x) / ww)) % 3 === 0 ? '#a93226' : '#c0392b';
+        ctx.fillRect(bx + gap / 2, yy - bh + gap / 2, ww - gap, bh - gap);
+      }
+    }
+    // пукнатини – по една на всеки удар
+    ctx.strokeStyle = '#2b1a14';
+    ctx.lineWidth = Math.max(1.5, ww * 0.08);
+    ctx.lineJoin = 'round';
+    for (let k = 0; k < w.hits; k++) {
+      const cy = yt + h * (0.25 + 0.5 * ((k * 0.37 + 0.2) % 1));
+      ctx.beginPath();
+      ctx.moveTo(x, cy);
+      ctx.lineTo(x + ww * 0.35, cy - bh * 0.4);
+      ctx.lineTo(x + ww * 0.55, cy + bh * 0.3);
+      ctx.lineTo(x + ww * 0.85, cy - bh * 0.2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, yt, ww, h);
+    ctx.restore();
   }
 
   // Дъното на езерцето (кал с пукнатини), видимо когато водата се оттегли

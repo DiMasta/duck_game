@@ -58,6 +58,10 @@ export const sfx = {
   boing() { tone(220, 0.35, { type: 'sine', vol: 0.25, slide: 660 }); },
   finish() { tone(880, 0.15, { type: 'triangle', vol: 0.18 }); },
   quack() { quackOnce(0); quackOnce(0.26); },
+  thump() { tone(140, 0.18, { type: 'square', vol: 0.18, slide: 60 }); },
+  crash() {
+    [400, 320, 250, 190, 150].forEach((f, i) => tone(f, 0.12, { type: 'sawtooth', vol: 0.12, when: i * 0.05, slide: f * 0.5 }));
+  },
   drumroll() {
     if (!ac || muted) return;
     for (let i = 0; i < 28; i++) tone(110 + (i % 2) * 8, 0.09, { type: 'triangle', vol: 0.06 + i * 0.005, when: i * 0.11 });
