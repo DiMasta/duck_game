@@ -178,8 +178,8 @@ export function startPlayer(code) {
           }
         }
         if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result')) {
-          renderRace();
-          dotsFallback(msg.go ? 200 : 3000);
+          renderRace(null, !!msg.dots);
+          if (msg.dots) dotsFallback(msg.go ? 200 : 3000);
         }
         if (msg.go && screen === 'race') startDots();
         break;
@@ -198,9 +198,9 @@ export function startPlayer(code) {
         break;
       case 'race':
         if (store.ready) {
-          renderRace(msg.level);
+          renderRace(msg.level, !!msg.dots);
           // точката тръгва след обратното броене, дори сигналът „go“ да се изгуби
-          dotsFallback(7200);
+          if (msg.dots) dotsFallback(7200);
         }
         else toast('Състезанието започна без теб 😢 Довърши патето за следващото!', 5000);
         break;
@@ -310,19 +310,20 @@ export function startPlayer(code) {
   let eventBox = null;
   let eventTimer = null;
   let raceLevel = 1;
-  function renderRace(level) {
+  function renderRace(level, dots = false) {
     stopDots();
     screen = 'race';
     raceLevel = level || raceLevel;
     hits = 0;
     eventBox = el('div', { class: 'event-box' });
-    hitBox = el('div', { class: 'hit-count' }, '🎯 0');
-    dotLayer = el('div', { class: 'dot-layer' });
+    // червената точка – само в напредналите нива
+    hitBox = dots ? el('div', { class: 'hit-count' }, '🎯 0') : null;
+    dotLayer = dots ? el('div', { class: 'dot-layer' }) : null;
     show(el('div', { class: 'screen center race-phone' },
       level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
       el('h1', {}, '📺 Гледай големия екран!'),
       el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
-      el('p', { class: 'lead' }, 'Цъкай (или докосвай) червената точка 🔴 – всеки удар ускорява патето ти! 🚀'),
+      el('p', { class: 'lead' }, dots ? 'Цъкай (или докосвай) червената точка 🔴 – всеки удар ускорява патето ти! 🚀' : 'Твоето пате плува! Стискай палци! 🤞'),
       hitBox,
       eventBox,
       dotLayer,
@@ -364,8 +365,9 @@ export function startPlayer(code) {
     dotTimer = setTimeout(() => {
       if (!dotsOn || screen !== 'race' || !dotLayer) return;
       // по-високите нива: по-малка и по-бърза точка
-      const size = Math.max(46, 92 - (raceLevel - 1) * 6);
-      const life = Math.max(700, rnd(1100, 1700) - (raceLevel - 1) * 70);
+      const k = Math.max(0, raceLevel - 9); // точката е от ниво 9 нататък
+      const size = Math.max(46, 92 - k * 6);
+      const life = Math.max(700, rnd(1100, 1700) - k * 70);
       const dot = el('button', { class: 'red-dot', 'aria-label': 'Удари точката' });
       dot.style.width = dot.style.height = size + 'px';
       dot.style.left = `calc(${rnd(6, 94)}% - ${size / 2}px)`;

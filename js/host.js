@@ -3,7 +3,7 @@
 
 import { el, show, toast, medal, cleanName, setText } from './ui.js';
 import { PREFIX, peerOptions, makeCode, joinUrl, displayUrl, NET_ERRORS, uid, VERSION } from './net.js';
-import { Race, levelInfo } from './race.js';
+import { Race, levelInfo, DOTS_LEVEL } from './race.js';
 import { unlockAudio, sfx } from './sound.js';
 import { randomDuckImage } from './paint.js';
 import { RelayHost } from './relay.js';
@@ -38,7 +38,8 @@ export function startHost() {
   let relayHub = null; // резервна връзка през брокер
   let relayOk = false;
   let race = null;
-  let raceGo = false; // състезанието е тръгнало (след обратното броене)
+  let raceGo = false;
+  let raceDots = false; // в това ниво децата имат червената точка // състезанието е тръгнало (след обратното броене)
   let lastMsgs = new Map(); // id -> последното съобщение с резултат (за повторно свързване)
   let ui = {};
   // Турнир: текущо ниво, изиграни нива и точки
@@ -173,7 +174,7 @@ export function startHost() {
       save();
       renderPlayers();
       if (msg.v && VERSION && msg.v > VERSION) showUpdateBanner();
-      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race' });
+      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: raceDots, level: tour.level });
       if ((phase === 'results' || phase === 'final') && lastMsgs.has(id)) send(p, lastMsgs.get(id));
       return;
     }
@@ -385,7 +386,8 @@ export function startHost() {
     document.body.classList.add('racing');
     const level = tour.level;
     lastMsgs.clear();
-    broadcast({ t: 'race', level });
+    raceDots = level >= DOTS_LEVEL;
+    broadcast({ t: 'race', level, dots: raceDots });
     const canvas = el('canvas', { class: 'race-canvas' });
     const stopBtn = el('button', { class: 'btn small race-stop', onclick: () => {
       if (!confirm('Да спра ли състезанието?')) return;
