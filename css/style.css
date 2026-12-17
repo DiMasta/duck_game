@@ -131,7 +131,35 @@ h2 { font-size: 1.4rem; margin: 0.8em 0 0.4em; }
 }
 .size .dot { border-radius: 50%; border: 1px solid #000; display: block; }
 .size.on { background: #ffe082; box-shadow: inset 0 0 0 2px #000; }
-.current-color { width: 48px; height: 48px; border-radius: 50%; border: 3px solid #000; }
+.colors-pick { display: flex; gap: 6px; }
+.slot {
+  font: inherit; color: #000; background: #fff; border: 2px solid #000; border-radius: 10px;
+  padding: 4px 6px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer;
+  touch-action: manipulation;
+}
+.slot .chip { width: 30px; height: 30px; border-radius: 6px; border: 2px solid #000; display: block; }
+.slot .lbl { font-size: 0.7rem; font-weight: 700; white-space: nowrap; }
+.slot.on { background: #ffe082; box-shadow: inset 0 0 0 2px #000; }
+.shapes-panel { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.shapes-panel[hidden] { display: none; }
+.shapes { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.shape-btn {
+  width: 46px; height: 46px; padding: 4px; border: 2px solid #000; border-radius: 10px; background: #fff;
+  cursor: pointer; touch-action: manipulation; display: flex; align-items: center; justify-content: center;
+}
+.shape-btn canvas { width: 100%; height: 100%; display: block; }
+.shape-btn.on { background: #ffe082; box-shadow: inset 0 0 0 2px #000; }
+.shape-opts { display: flex; gap: 8px; }
+.opt {
+  font: inherit; font-weight: 700; color: #000; background: #fff; border: 2px solid #000; border-radius: 10px;
+  padding: 6px 12px; cursor: pointer; touch-action: manipulation;
+}
+.opt::before {
+  content: ''; display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px;
+  border: 2px solid #000; border-radius: 4px; background: #fff;
+}
+.opt.on { background: #ffe082; }
+.opt.on::before { background: #000; box-shadow: inset 0 0 0 3px #fff; }
 .palette { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
 .swatch {
   width: 42px; height: 42px; border-radius: 10px; border: 2px solid #000; cursor: pointer; padding: 0;
