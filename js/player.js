@@ -168,6 +168,18 @@ export function startPlayer(code) {
     switch (msg.t) {
       case 'welcome':
         if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result')) renderRace();
+        if (msg.go && screen === 'race') startDots();
+        break;
+      case 'go':
+        if (screen === 'race') startDots();
+        break;
+      case 'finished':
+        if (screen === 'race') {
+          stopDots();
+          showEvent(msg.place === 1 ? '🏆 ПЪРВО! Чакай резултата…' : `🏁 Финишира ${ordinal(msg.place)}! Чакай резултата…`);
+        }
+        break;
+      case 'boosted':
         break;
       case 'saved':
         break;
@@ -280,16 +292,89 @@ export function startPlayer(code) {
 
   let eventBox = null;
   let eventTimer = null;
+  let raceLevel = 1;
   function renderRace(level) {
+    stopDots();
     screen = 'race';
+    raceLevel = level || raceLevel;
+    hits = 0;
     eventBox = el('div', { class: 'event-box' });
-    show(el('div', { class: 'screen center' },
+    hitBox = el('div', { class: 'hit-count' }, '🎯 0');
+    dotLayer = el('div', { class: 'dot-layer' });
+    show(el('div', { class: 'screen center race-phone' },
       level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
       el('h1', {}, '📺 Гледай големия екран!'),
       el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
-      el('p', { class: 'lead' }, 'Твоето пате плува! Стискай палци! 🤞'),
+      el('p', { class: 'lead' }, 'Удряй червената точка 🔴 – всеки удар ускорява патето ти! 🚀'),
+      hitBox,
       eventBox,
+      dotLayer,
     ));
+  }
+
+  // ---------- Червената точка ----------
+  let dotLayer = null;
+  let hitBox = null;
+  let hits = 0;
+  let dotsOn = false;
+  let dotTimer = null;
+  let dotEl = null;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  function startDots() {
+    if (dotsOn || !dotLayer) return;
+    dotsOn = true;
+    spawnDot(300);
+  }
+
+  function stopDots() {
+    dotsOn = false;
+    clearTimeout(dotTimer);
+    if (dotEl) dotEl.remove();
+    dotEl = null;
+  }
+
+  function spawnDot(delay) {
+    clearTimeout(dotTimer);
+    dotTimer = setTimeout(() => {
+      if (!dotsOn || screen !== 'race' || !dotLayer) return;
+      // по-високите нива: по-малка и по-бърза точка
+      const size = Math.max(46, 92 - (raceLevel - 1) * 6);
+      const life = Math.max(700, rnd(1100, 1700) - (raceLevel - 1) * 70);
+      const dot = el('button', { class: 'red-dot', 'aria-label': 'Удари точката' });
+      dot.style.width = dot.style.height = size + 'px';
+      dot.style.left = `calc(${rnd(6, 94)}% - ${size / 2}px)`;
+      dot.style.top = `calc(${rnd(14, 90)}% - ${size / 2}px)`;
+      dot.style.animationDuration = life + 'ms';
+      let done = false;
+      dot.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (done) return;
+        done = true;
+        send({ t: 'boost' });
+        hits++;
+        if (hitBox) setText(hitBox, `🎯 ${hits}`);
+        if (navigator.vibrate) navigator.vibrate(25);
+        dot.classList.add('hit');
+        const plus = el('div', { class: 'dot-plus' }, '🚀');
+        plus.style.left = dot.style.left;
+        plus.style.top = dot.style.top;
+        dotLayer.append(plus);
+        setTimeout(() => plus.remove(), 600);
+        setTimeout(() => dot.remove(), 180);
+        if (dotEl === dot) dotEl = null;
+        spawnDot(rnd(120, 450));
+      });
+      if (dotEl) dotEl.remove();
+      dotEl = dot;
+      dotLayer.append(dot);
+      // изпусната точка: изчезва и се появява другаде
+      dotTimer = setTimeout(() => {
+        if (dotEl === dot) { dot.remove(); dotEl = null; }
+        spawnDot(rnd(200, 700));
+      }, life);
+    }, delay);
   }
 
   function showEvent(text) {
@@ -304,6 +389,7 @@ export function startPlayer(code) {
   }
 
   function renderResult({ place, total, level, gained, points, rank, players }) {
+    stopDots();
     screen = 'result';
     const title = place === 1 ? 'ПОБЕДИ! 🏆' : `${ordinal(place)} място`;
     show(el('div', { class: 'screen center' + (place === 1 ? ' winner' : '') },
@@ -312,7 +398,7 @@ export function startPlayer(code) {
       el('h1', {}, title),
       el('img', { class: 'my-duck', src: store.image, alt: '' }),
       el('p', { class: 'lead' }, place <= 3 ? `Страхотно, ${store.name}!` : `Браво, ${store.name}! Следващия път може да е твоят ред! 🍀`),
-      el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета`),
+      el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета${hits ? ` · 🎯 уцели точката ${hits} ${hits === 1 ? 'път' : 'пъти'}` : ''}`),
       gained ? el('div', { class: 'score-box' },
         el('div', { class: 'gain-big' }, `+${gained} точки`),
         el('div', {}, `Общо: ${points} т. · ${ordinal(rank)} в класирането от ${players}`),

@@ -38,6 +38,7 @@ export function startHost() {
   let relayHub = null; // резервна връзка през брокер
   let relayOk = false;
   let race = null;
+  let raceGo = false; // състезанието е тръгнало (след обратното броене)
   let lastMsgs = new Map(); // id -> последното съобщение с резултат (за повторно свързване)
   let ui = {};
   // Турнир: текущо ниво, изиграни нива и точки
@@ -171,7 +172,7 @@ export function startHost() {
       }
       save();
       renderPlayers();
-      send(p, { t: 'welcome', ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race' });
+      send(p, { t: 'welcome', ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race' });
       if ((phase === 'results' || phase === 'final') && lastMsgs.has(id)) send(p, lastMsgs.get(id));
       return;
     }
@@ -189,6 +190,9 @@ export function startHost() {
         save();
         renderPlayers();
       }
+    } else if (msg.t === 'boost') {
+      // детето уцели червената точка
+      if (race && phase === 'race' && race.boost(p.id)) send(p, { t: 'boosted' });
     } else if (msg.t === 'name') {
       const name = cleanName(msg.name);
       if (name) { p.name = name; save(); renderPlayers(); }
@@ -378,8 +382,11 @@ export function startHost() {
     } }, '× Спри');
     show(el('div', { class: 'race-wrap' }, canvas, stopBtn));
     if (race) race.destroy();
+    raceGo = false;
     race = new Race(canvas, racers.map((p) => ({ id: p.id, name: p.name, image: p.image })), {
       onDuckEvent: (id, text) => send(players.get(id), { t: 'event', text }),
+      onStart: () => { raceGo = true; broadcast({ t: 'go' }); }, // децата вече могат да гонят червената точка
+      onDuckFinish: (id, place) => send(players.get(id), { t: 'finished', place }),
       onFinish: (ranking) => showResults(ranking, level),
     }, { level, luck: luckPlan(racers) });
   }

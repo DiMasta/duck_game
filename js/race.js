@@ -14,7 +14,7 @@ const easeInOut = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2)
 
 const ICONS = {
   turbo: '🚀', bread: '🍞', sleep: '💤', spin: '🌀', push: '', swap: '✨', fishback: '🐟', wave: '🌊', frog: '🐸',
-  stun: '💫', crab: '🦀', star: '⭐', drought: '',
+  stun: '💫', crab: '🦀', star: '⭐', drought: '', tap: '', mega: '⚡',
 };
 
 // Препятствия във водата (появяват се от ниво 6 нататък)
@@ -30,7 +30,7 @@ const OBSTACLES = {
 // От кое ниво се появява всяка изненада. Всяко ниво добавя нещо ново.
 const EVENT_LEVEL = {
   sleep: 1,
-  fish: 2,
+  fish: 2, mega: 2,
   drought: 3, thunder: 3,
   turbo: 4, bread: 4,
   wall: 5, spin: 5,
@@ -42,7 +42,7 @@ const EVENT_LEVEL = {
 // Описание на нивата: заглавие, описание и иконки на новото
 const LEVELS = {
   1: ['Загрявка', 'Спокойна вода… но патенцата понякога заспиват', ['😴']],
-  2: ['Рибки', 'Внимавай! Рибки дърпат патенцата назад', ['🐟']],
+  2: ['Рибки', 'Внимавай! Рибки дърпат назад… и МЕГА ОБРАТ – някое от последните излита напред!', ['🐟', '⚡']],
   3: ['Суша и буря', 'Езерцето може да пресъхне… а гръмотевична буря връща патенцата назад', ['☀️', '🌧️', '⛈️']],
   4: ['Турбо', 'Ракети и трошички ускоряват патенцата', ['🚀', '🍞']],
   5: ['Стенички', 'Стенички препречват пътя — блъскай, докато се счупят! И водовъртежи', ['🧱', '🌀']],
@@ -112,6 +112,9 @@ export class Race {
     this.banner = null;
     this.nextEvent = 3.5;
     this.swapUsed = false;
+    this.megaUsed = false;
+    // мега обрат: в около 2 от 3 състезания (от ниво 2), някъде по средата на трасето
+    this.megaPlan = this.level >= EVENT_LEVEL.mega && Math.random() < 0.65 ? rand(0.32, 0.66) : null;
     this.finalDone = false;
     this.final2Done = false;
     this.firstFinishAt = null;
@@ -265,11 +268,13 @@ export class Race {
       }
       d.mult += (d.target - d.mult) * Math.min(1, dt * 2.5);
 
-      let f = 1, extraV = 0, frozen = false;
+      let f = 1, extraV = 0, frozen = false, megaE = null;
       d.effects = d.effects.filter((e) => e.until > this.t);
       for (const e of d.effects) {
         if (e.type === 'turbo') f *= e.power || 2.6;
         else if (e.type === 'bread') f *= 1.7;
+        else if (e.type === 'tap') f *= 1.45; // детето уцели червената точка
+        else if (e.type === 'mega') megaE = e;
         else if (e.type === 'sleep' || e.type === 'spin' || e.type === 'frog' || e.type === 'stun') f = 0;
         else if (e.type === 'push' || e.type === 'fishback' || e.type === 'wave' || e.type === 'crab') extraV += e.v;
         else if (e.type === 'drought') {
@@ -313,6 +318,14 @@ export class Race {
         const rb = 1 + Math.min(lag * 1.6, 0.9); // изоставащите леко наваксват
         let v = this.base * d.mult * rb * f * this.steer(d, leaderPos) + extraV;
         if (this.firstFinishAt != null && f > 0) v = Math.max(v, this.base * 1.1) * 1.35;
+        if (megaE && f > 0) {
+          // мега обрат: лети, докато не изпревари всички (или всички без първия)
+          const others = this.ducks.filter((x) => x !== d && !x.finished).sort((a, b) => b.pos - a.pos);
+          const ref = others[megaE.aim - 1] || others[0];
+          const tgt = Math.min(0.97, (ref ? ref.pos : d.pos) + 0.025);
+          const left = Math.max(0.35, megaE.until - this.t);
+          v = Math.max(v, (tgt - d.pos) / left + this.base * 1.2);
+        }
         d.pos = clamp(d.pos + v * dt, 0, 1);
       }
       d.v = (d.pos - prev) / Math.max(dt, 0.001);
@@ -340,6 +353,38 @@ export class Race {
         this.endAt = this.t + 2.5;
       }
     }
+  }
+
+  // Мега обрат: едно от най-задните патета излита и изпреварва всички (или всички без първия)
+  megaComeback(s) {
+    let tail = s.slice(-Math.max(2, Math.ceil(s.length / 4))).filter((x) => !x.effects.some((e) => e.type === 'swap'));
+    if (!tail.length) tail = s.slice(-2);
+    const d = this.pickGood(tail);
+    const aim = Math.random() < 0.45 ? 1 : 2;
+    d.effects = d.effects.filter((e) => !['sleep', 'spin', 'frog', 'stun', 'drought', 'thunder', 'fishback'].includes(e.type));
+    d.wall = null;
+    this.addEffect(d, 'mega', 3.2, { aim });
+    this.say(`⚡ МЕГА ОБРАТ! ${d.name} излита от последните места!`, 3400);
+    this.tell(d, '⚡ МЕГА ОБРАТ! Патето ти лети напред!');
+    sfx.mega();
+  }
+
+  // Детето уцели червената точка на телефона си: кратко ускорение
+  boost(id) {
+    if (this.state !== 'race') return false;
+    const d = this.ducks.find((x) => x.id === id);
+    if (!d || d.finished) return false;
+    if (this.t - (d.lastTap || -9) < 0.3) return false; // не по-често от 3 пъти в секунда
+    d.lastTap = this.t;
+    d.taps = (d.taps || 0) + 1;
+    const cur = d.effects.find((e) => e.type === 'tap');
+    if (cur) cur.until = this.t + 0.6;
+    else this.addEffect(d, 'tap', 0.6);
+    const { x, y } = this.duckXY(d);
+    for (let i = 0; i < 6; i++) {
+      this.particles.push({ x: x - this.duckS * 0.4, y: y + rand(-this.duckS * 0.2, this.duckS * 0.25), vx: rand(-220, -80), vy: rand(-120, 40), life: rand(0.3, 0.6), r: rand(2, 4.5), c: pick(['#e53935', '#ff7043', '#ffd54f']) });
+    }
+    return true;
   }
 
   // Невидимо „подбутване“: във втората половина любимецът на късмета леко наваксва,
@@ -424,6 +469,7 @@ export class Race {
     this.order.push(d);
     const { x, y } = this.duckXY(d);
     this.burst(x, y, d.place === 1 ? 60 : 18, d.place === 1);
+    if (this.cb.onDuckFinish) this.cb.onDuckFinish(d.id, d.place);
     if (d.place === 1) {
       this.firstFinishAt = this.t;
       this.banner = { text: `🏆 ${d.name} ПОБЕДИ! 🏆`, start: this.t, until: this.t + 6 };
@@ -457,6 +503,12 @@ export class Race {
         this.nextEvent = this.t + 2.5;
         return;
       }
+    }
+    if (this.megaPlan != null && !this.megaUsed && s.length >= 3 && leader.pos >= this.megaPlan) {
+      this.megaUsed = true;
+      this.megaComeback(s);
+      this.nextEvent = Math.max(this.nextEvent, this.t + 3);
+      return;
     }
     if (this.t < this.nextEvent || leader.pos > 0.92) return;
     this.nextEvent = this.t + this.info.eventGap * rand(0.75, 1.25) * (this.n <= 3 ? 1.3 : 1);
@@ -1148,6 +1200,33 @@ export class Race {
       this.particles.push({ x: x - s * 0.45, y: y + s * 0.3, vx: rand(-120, -40), vy: rand(-140, -40), life: rand(0.3, 0.6), r: rand(1.5, 3.5), c: '#ffffff' });
     }
 
+    const mega = eff.find((e) => e.type === 'mega');
+    if (mega) {
+      // светеща дъга зад патето и искри
+      const k = clamp((this.t - mega.start) / 0.3, 0, 1) * clamp((mega.until - this.t) / 0.4, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = 0.85 * k;
+      const cols = ['#e53935', '#ff9800', '#ffeb3b', '#43a047', '#1e88e5', '#8e24aa'];
+      const len = s * 2.4, bh = s * 0.11;
+      cols.forEach((c, i) => {
+        const yy = y - bh * 3 + i * bh + Math.sin(this.t * 14 + i) * 2;
+        const g = ctx.createLinearGradient(x - len, 0, x, 0);
+        g.addColorStop(0, c + '00');
+        g.addColorStop(1, c);
+        ctx.fillStyle = g;
+        ctx.fillRect(x - len, yy, len, bh + 0.5);
+      });
+      ctx.globalAlpha = 0.5 * k;
+      ctx.fillStyle = '#fff59d';
+      ctx.beginPath();
+      ctx.arc(x, y, s * (0.62 + Math.sin(this.t * 20) * 0.04), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      if (Math.random() < 0.8) {
+        this.particles.push({ x: x - s * 0.5, y: y + rand(-s * 0.3, s * 0.3), vx: rand(-260, -120), vy: rand(-80, 80), life: rand(0.3, 0.7), r: rand(2, 4), c: pick(cols) });
+      }
+    }
+
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(rot);
@@ -1185,6 +1264,12 @@ export class Race {
     }
     if (eff.some((e) => e.type === 'turbo')) {
       drawText(ctx, '🔥', x - s * 0.62, y + s * 0.1);
+    } else if (eff.some((e) => e.type === 'tap')) {
+      // мъничко пламъче от червената точка
+      ctx.save();
+      ctx.font = `${fs * 0.7}px sans-serif`;
+      drawText(ctx, '💨', x - s * 0.6, y + s * 0.15);
+      ctx.restore();
     }
     if (isLeader) {
       drawText(ctx, '👑', x, y - s * 0.62 + Math.sin(this.t * 4) * 2);

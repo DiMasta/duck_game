@@ -87,6 +87,11 @@ export const sfx = {
     [400, 320, 250, 190, 150].forEach((f, i) => tone(f, 0.12, { type: 'sawtooth', vol: 0.12, when: i * 0.05, slide: f * 0.5 }));
   },
   thunder() { rumble(); },
+  mega() {
+    tone(200, 0.7, { type: 'sawtooth', vol: 0.1, slide: 1600 });
+    [784, 988, 1175, 1568].forEach((f, i) => tone(f, 0.18, { type: 'square', vol: 0.09, when: 0.6 + i * 0.09 }));
+  },
+  pop() { tone(880, 0.07, { type: 'triangle', vol: 0.12, slide: 1400 }); },
   drumroll() {
     if (!ac || muted) return;
     for (let i = 0; i < 28; i++) tone(110 + (i % 2) * 8, 0.09, { type: 'triangle', vol: 0.06 + i * 0.005, when: i * 0.11 });
