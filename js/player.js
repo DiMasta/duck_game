@@ -1,7 +1,7 @@
 // Екранът на детето: име -> рисуване на патето -> чакане -> състезание -> резултат.
 
 import { el, show, toast, ordinal, medal, cleanName, setText } from './ui.js';
-import { PREFIX, peerOptions, uid, NET_ERRORS, baseUrl, extraParams } from './net.js';
+import { PREFIX, peerOptions, uid, NET_ERRORS, baseUrl, extraParams, VERSION } from './net.js';
 import { Painter } from './paint.js';
 import { RelayLink } from './relay.js';
 
@@ -160,14 +160,27 @@ export function startPlayer(code) {
 
   function sayHello() {
     if (!store.name) return;
-    send({ t: 'hello', id: store.id, name: store.name, image: store.ready ? store.image : null });
+    send({ t: 'hello', id: store.id, name: store.name, image: store.ready ? store.image : null, v: VERSION });
   }
 
   function onData(msg) {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.t) {
       case 'welcome':
-        if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result')) renderRace();
+        // учителят е с по-нова версия -> презареждаме (веднъж), за да вземем новите файлове
+        if (msg.v && VERSION && msg.v > VERSION && ['name', 'draw', 'wait', 'result'].includes(screen)) {
+          const k = 'duckgame-reload-' + msg.v;
+          if (!sessionStorage.getItem(k)) {
+            sessionStorage.setItem(k, '1');
+            if (painter) { store.paint = painter.savePaint(); save(); }
+            location.reload();
+            return;
+          }
+        }
+        if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result')) {
+          renderRace();
+          dotsFallback(msg.go ? 200 : 3000);
+        }
         if (msg.go && screen === 'race') startDots();
         break;
       case 'go':
@@ -184,7 +197,11 @@ export function startPlayer(code) {
       case 'saved':
         break;
       case 'race':
-        if (store.ready) renderRace(msg.level);
+        if (store.ready) {
+          renderRace(msg.level);
+          // точката тръгва след обратното броене, дори сигналът „go“ да се изгуби
+          dotsFallback(7200);
+        }
         else toast('Състезанието започна без теб 😢 Довърши патето за следващото!', 5000);
         break;
       case 'event':
@@ -305,7 +322,7 @@ export function startPlayer(code) {
       level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
       el('h1', {}, '📺 Гледай големия екран!'),
       el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
-      el('p', { class: 'lead' }, 'Удряй червената точка 🔴 – всеки удар ускорява патето ти! 🚀'),
+      el('p', { class: 'lead' }, 'Цъкай (или докосвай) червената точка 🔴 – всеки удар ускорява патето ти! 🚀'),
       hitBox,
       eventBox,
       dotLayer,
@@ -321,13 +338,21 @@ export function startPlayer(code) {
   let dotEl = null;
   const rnd = (a, b) => a + Math.random() * (b - a);
 
+  let dotsFallbackTimer = null;
+  function dotsFallback(ms) {
+    clearTimeout(dotsFallbackTimer);
+    dotsFallbackTimer = setTimeout(() => { if (screen === 'race') startDots(); }, ms);
+  }
+
   function startDots() {
+    clearTimeout(dotsFallbackTimer);
     if (dotsOn || !dotLayer) return;
     dotsOn = true;
     spawnDot(300);
   }
 
   function stopDots() {
+    clearTimeout(dotsFallbackTimer);
     dotsOn = false;
     clearTimeout(dotTimer);
     if (dotEl) dotEl.remove();

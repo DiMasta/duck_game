@@ -2,7 +2,7 @@
 // пуска състезанието и показва резултатите.
 
 import { el, show, toast, medal, cleanName, setText } from './ui.js';
-import { PREFIX, peerOptions, makeCode, joinUrl, displayUrl, NET_ERRORS, uid } from './net.js';
+import { PREFIX, peerOptions, makeCode, joinUrl, displayUrl, NET_ERRORS, uid, VERSION } from './net.js';
 import { Race, levelInfo } from './race.js';
 import { unlockAudio, sfx } from './sound.js';
 import { randomDuckImage } from './paint.js';
@@ -172,7 +172,8 @@ export function startHost() {
       }
       save();
       renderPlayers();
-      send(p, { t: 'welcome', ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race' });
+      if (msg.v && VERSION && msg.v > VERSION) showUpdateBanner();
+      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race' });
       if ((phase === 'results' || phase === 'final') && lastMsgs.has(id)) send(p, lastMsgs.get(id));
       return;
     }
@@ -217,6 +218,19 @@ export function startHost() {
     }
   }
 
+  // Дете е с по-нова версия на играта -> учителската страница е стара (кеширана)
+  let updateBanner = null;
+  function showUpdateBanner() {
+    if (updateBanner) return;
+    updateBanner = el('div', { class: 'update-banner' },
+      el('span', {}, '⚠️ Има по-нова версия на играта. Презаредете тази страница – стаята, играчите и точките се пазят.'),
+      el('button', { class: 'btn small', onclick: () => {
+        if (phase === 'race' && !confirm('Състезанието тече. Да презаредя ли сега?')) return;
+        location.reload();
+      } }, '↻ Презареди'));
+    document.body.append(updateBanner);
+  }
+
   // ---------- Лоби ----------
   function renderLobby() {
     phase = 'lobby';
@@ -246,7 +260,7 @@ export function startHost() {
 
     const join = el('section', { class: 'join-box' },
       el('div', { class: 'join-text' },
-        el('div', { class: 'join-label' }, 'Отворете на телефона/таблета:'),
+        el('div', { class: 'join-label' }, 'Отворете на лаптопа, телефона или таблета:'),
         el('div', { class: 'join-url' }, displayUrl()),
         el('div', { class: 'join-label' }, 'и въведете кода:'),
         el('div', { class: 'join-code' }, code),

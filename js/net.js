@@ -2,6 +2,9 @@
 // а децата се свързват към него директно. Не е нужен собствен бекенд,
 // затова всичко работи от GitHub Pages.
 
+// Версията на играта (от index.html). Учителят и децата си я сравняват.
+export const VERSION = Number(window.APP_VERSION) || 0;
+
 export const PREFIX = 'pateshko-sastezanie-v1-';
 
 const params = new URLSearchParams(location.search);
