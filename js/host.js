@@ -30,6 +30,10 @@ export function startHost() {
   let phase = 'lobby';
   let peer = null;
   let idRetries = 0;
+  let retryTimer = null;
+  // Веднъж отворена (или възстановена след презареждане), стаята пази кода си завинаги:
+  // кодът се сменя само с бутона „Нова стая“.
+  let codeInUse = restoredCode;
   let netState = 'connecting'; // директна връзка (PeerJS)
   let relayHub = null; // резервна връзка през брокер
   let relayOk = false;
@@ -59,45 +63,60 @@ export function startHost() {
     relayHub.start();
   }
 
+  // Следващ опит за връзка със сървъра (по-рядко след много неуспешни опити)
+  function retryPeer(p) {
+    clearTimeout(retryTimer);
+    const ms = Math.min(1500 * 2 ** Math.min(idRetries, 3), 10000);
+    idRetries++;
+    retryTimer = setTimeout(() => {
+      if (p !== peer || stopped) return;
+      if (p.destroyed) createPeer();
+      else if (p.disconnected) { try { p.reconnect(); } catch (e) { createPeer(); } }
+    }, ms);
+  }
+
   function createPeer() {
+    if (stopped) return;
     if (typeof Peer === 'undefined') { setNet('bad'); return; }
+    clearTimeout(retryTimer);
     const p = new Peer(PREFIX + code, peerOptions());
     peer = p;
-    setNet('connecting');
+    setNet(codeInUse ? 'restoring' : 'connecting');
     p.on('open', () => {
       if (p !== peer) return;
       idRetries = 0;
+      codeInUse = true;
       setNet('ok');
       save();
     });
     p.on('connection', onConnection);
+    // Връзката със сървъра прекъсна (напр. компютърът заспа или разделът беше скрит).
+    // Вече свързаните деца остават свързани; само се свързваме отново със същия код.
     p.on('disconnected', () => {
       if (p !== peer || p.destroyed) return;
-      setNet('connecting');
-      setTimeout(() => { if (p === peer && !p.destroyed && p.disconnected) p.reconnect(); }, 1500);
+      setNet('restoring');
+      retryPeer(p);
     });
     p.on('error', (err) => {
       if (p !== peer) return;
       console.warn('peer error', err.type, err);
       if (err.type === 'unavailable-id') {
-        // Кодът е зает (напр. след презареждане старата връзка още не е изтекла)
-        p.destroy();
-        idRetries++;
-        if (!restoredCode || idRetries > 20) {
+        if (!codeInUse) {
+          // съвсем нова стая и кодът случайно е зает от друга игра -> нов код
+          try { p.destroy(); } catch (e) { /* ignore */ }
           code = makeCode();
-          restoredCode = false;
-          idRetries = 0;
-          for (const pl of players.values()) { pl.online = false; pl.conn = null; }
           save();
           startRelay();
           if (phase === 'lobby') renderLobby();
+          setTimeout(createPeer, 200);
+          return;
         }
+        // Сървърът още помни старата връзка на тази стая – изчакваме и пробваме пак със същия код
         setNet('restoring');
-        setTimeout(createPeer, restoredCode ? 3000 : 200);
+        retryPeer(p);
       } else if (NET_ERRORS.includes(err.type) || err.type === 'browser-incompatible') {
         setNet('bad');
-        p.destroy();
-        setTimeout(createPeer, 3000);
+        retryPeer(p);
       }
     });
   }
@@ -314,7 +333,11 @@ export function startHost() {
     try { localStorage.removeItem(HOST_KEY); } catch (e) { /* ignore */ }
     code = makeCode();
     restoredCode = false;
-    if (peer) peer.destroy();
+    codeInUse = false;
+    idRetries = 0;
+    const old = peer;
+    peer = null;
+    if (old) old.destroy();
     save();
     renderLobby();
     createPeer();
@@ -568,9 +591,40 @@ export function startHost() {
     if (phase === 'race') { e.preventDefault(); e.returnValue = ''; }
   });
 
-  renderLobby();
-  createPeer();
-  startRelay();
+  // Само един раздел може да е домакин: два раздела с една и съща стая си пречат
+  // (и двата отговарят на децата, а единият може да не успее да отвори стаята).
+  let stopped = false;
+  const tabId = uid();
+  let chan = null;
+  try { chan = new BroadcastChannel('duckgame-host'); } catch (e) { chan = null; }
+  function stopHere() {
+    stopped = true;
+    clearTimeout(retryTimer);
+    if (race) { race.destroy(); race = null; }
+    if (peer) { const p = peer; peer = null; try { p.destroy(); } catch (e) { /* ignore */ } }
+    if (relayHub) { relayHub.destroy(); relayHub = null; }
+    document.body.classList.remove('racing');
+    show(el('div', { class: 'screen center narrow' },
+      el('h1', {}, '🦆 Играта е отворена в друг раздел'),
+      el('p', {}, 'Тази игра вече работи в друг раздел или прозорец на този компютър. Използвайте него.'),
+      el('button', { class: 'btn big', onclick: () => location.reload() }, '↻ Отвори играта тук'),
+    ));
+  }
+  function begin() {
+    renderLobby();
+    createPeer();
+    startRelay();
+  }
+  if (chan) {
+    chan.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.from === tabId) return;
+      if (m.t === 'takeover' && !stopped) stopHere();
+    };
+    // новият раздел поема играта: старият спира (точките и играчите са в паметта)
+    chan.postMessage({ t: 'takeover', from: tabId });
+  }
+  begin();
 }
 
 function runConfetti(canvas) {

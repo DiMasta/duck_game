@@ -1,7 +1,7 @@
 // Екранът на детето: име -> рисуване на патето -> чакане -> състезание -> резултат.
 
 import { el, show, toast, ordinal, medal, cleanName, setText } from './ui.js';
-import { PREFIX, peerOptions, uid, NET_ERRORS } from './net.js';
+import { PREFIX, peerOptions, uid, NET_ERRORS, baseUrl, extraParams } from './net.js';
 import { Painter } from './paint.js';
 import { RelayLink } from './relay.js';
 
@@ -10,9 +10,11 @@ const KEY = 'duckgame-player';
 function loadStore(code) {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { s = null; }
-  if (!s || s.code !== code) {
-    s = { code, id: s?.id || uid(), name: s?.name || '', image: null, paint: null, ready: false };
-  }
+  if (!s) s = { code, id: uid(), name: '', image: null, paint: null, ready: false };
+  // С нов код (напр. учителят отвори нова стая) детето запазва името и рисунката си,
+  // за да не рисува отначало: влиза направо готово, а може и да промени патето.
+  if (s.code !== code) s.code = code;
+  if (s.ready && !s.image) s.ready = false;
   if (!s.id) s.id = uid();
   return s;
 }
@@ -39,9 +41,15 @@ export function startPlayer(code) {
 
   const statusBar = el('div', { class: 'status-bar' });
   document.body.append(statusBar);
-  function setStatus(text, kind = '') {
+  function setStatus(text, kind = '', action = null) {
     setText(statusBar, text);
+    if (action) statusBar.append(' ', action);
     statusBar.className = 'status-bar ' + kind + (text ? ' on' : '');
+  }
+  // бутон за въвеждане на друг код (ако учителят е с нов код)
+  function otherCodeBtn() {
+    const q = extraParams().toString();
+    return el('button', { class: 'btn small', onclick: () => { location.href = baseUrl() + (q ? '?' + q : ''); } }, '🔢 Друг код');
   }
 
   // ---------- Мрежа ----------
@@ -77,7 +85,8 @@ export function startPlayer(code) {
     relay.on('data', onData);
     relay.on('status', (st) => {
       if (connected) return;
-      setStatus(st === 'nohost' ? `Не намирам игра с код ${code}. Провери кода или изчакай учителя… 🔄` : st, 'bad');
+      if (st === 'nohost') setStatus(`Не намирам игра с код ${code}. Провери кода на голямия екран или изчакай учителя… 🔄`, 'bad', otherCodeBtn());
+      else setStatus(st, 'bad');
     });
     relay.start();
   }
