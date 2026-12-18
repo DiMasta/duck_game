@@ -39,6 +39,10 @@ export function startPlayer(code) {
   let everConnected = false;
   let relay = null; // резервна връзка, ако директната не се отвори
   let fallbackTimer = null;
+  let stopped = false; // играта е отворена в друг раздел
+  let lastHostMsg = 0; // кога за последно е дошло нещо от учителя
+  let hostPings = false; // учителят праща „ping“ (новите версии)
+  let silentDrops = 0;
 
   const statusBar = el('div', { class: 'status-bar' });
   document.body.append(statusBar);
@@ -61,7 +65,7 @@ export function startPlayer(code) {
 
   // Превключване към резервната връзка (през брокер в интернет)
   function useRelay(reason) {
-    if (relay) return;
+    if (relay || stopped) return;
     console.info('Резервна връзка:', reason);
     clearTimeout(retryTimer);
     clearTimeout(fallbackTimer);
@@ -75,6 +79,7 @@ export function startPlayer(code) {
     relay.on('open', () => {
       connected = true;
       everConnected = true;
+      lastHostMsg = Date.now();
       setStatus('');
       sayHello();
     });
@@ -94,7 +99,7 @@ export function startPlayer(code) {
 
   function connect() {
     clearTimeout(retryTimer);
-    if (relay) return;
+    if (relay || stopped) return;
     if (!connected && !fallbackTimer) {
       fallbackTimer = setTimeout(() => { fallbackTimer = null; if (!connected) useRelay('timeout'); }, 7000);
     }
@@ -134,6 +139,7 @@ export function startPlayer(code) {
       fallbackTimer = null;
       connected = true;
       everConnected = true;
+      lastHostMsg = Date.now();
       setStatus('');
       sayHello();
     });
@@ -164,31 +170,79 @@ export function startPlayer(code) {
     send({ t: 'hello', id: store.id, name: store.name, image: store.ready ? store.image : null, v: VERSION });
   }
 
+  // Презареждане с нов адрес (?v=…), за да не вземе браузърът старите файлове от кеша.
+  // Веднъж за всяка версия – за да не се върти безкрайно.
+  function reloadFresh(v) {
+    const k = 'duckgame-reload-' + v;
+    if (sessionStorage.getItem(k)) return false;
+    sessionStorage.setItem(k, '1');
+    if (painter) { store.paint = painter.savePaint(); save(); }
+    const u = new URL(location.href);
+    u.searchParams.set('v', String(v));
+    location.replace(u.toString());
+    return true;
+  }
+
+  // Пазач: ако връзката е „жива“, но от учителя не идва нищо (той праща „ping“
+  // на всеки 3 секунди), значи е умряла тихо – свързваме се наново.
+  setInterval(() => {
+    if (stopped || !connected || !hostPings || Date.now() - lastHostMsg < 12000) return;
+    console.info('Няма вест от учителя – свързвам се наново');
+    lastHostMsg = Date.now();
+    silentDrops++;
+    if (relay) {
+      const r = relay;
+      relay = null;
+      connected = false;
+      try { r.destroy(); } catch (e) { /* ignore */ }
+      setStatus('Връзката прекъсна. Свързвам се отново…', 'bad');
+      useRelay('silent-relay');
+      return;
+    }
+    const c = conn;
+    conn = null;
+    connected = false;
+    try { c && c.close(); } catch (e) { /* ignore */ }
+    setStatus('Връзката прекъсна. Свързвам се отново…', 'bad');
+    if (silentDrops >= 2) useRelay('silent');
+    else scheduleRetry(300);
+  }, 2000);
+
   function onData(msg) {
-    if (!msg || typeof msg !== 'object') return;
+    if (!msg || typeof msg !== 'object' || stopped) return;
+    lastHostMsg = Date.now();
     switch (msg.t) {
+      case 'ping':
+        hostPings = true;
+        send({ t: 'pong' });
+        break;
+      case 'reload':
+        // учителят вижда, че играта ми е стара версия
+        if (msg.v && VERSION && msg.v > VERSION && !reloadFresh(msg.v)) {
+          setStatus('⚠️ Играта на този компютър е стара версия. Натисни Ctrl+Shift+R или затвори раздела и отвори линка отново.', 'bad');
+        }
+        break;
       case 'welcome':
         // учителят е с по-нова версия -> презареждаме (веднъж), за да вземем новите файлове
-        if (msg.v && VERSION && msg.v > VERSION && ['name', 'draw', 'wait', 'result'].includes(screen)) {
-          const k = 'duckgame-reload-' + msg.v;
-          if (!sessionStorage.getItem(k)) {
-            sessionStorage.setItem(k, '1');
-            if (painter) { store.paint = painter.savePaint(); save(); }
-            location.reload();
-            return;
-          }
+        if (msg.v && VERSION && msg.v > VERSION && ['name', 'draw', 'wait', 'result', 'race'].includes(screen)) {
+          if (reloadFresh(msg.v)) return;
         }
-        if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result')) {
-          renderRace(msg.level, !!msg.dots, msg.control || null);
-          if (msg.dots) dotsFallback(msg.go ? 200 : 3000);
-        }
-        if (msg.go && screen === 'race') startDots();
+        if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result' || (msg.check && screen !== 'race'))) {
+          renderRace(msg.level, !!msg.dots, msg.control || null, !!msg.check);
+          if (msg.dots && !msg.check) dotsFallback(msg.go ? 200 : 3000);
+        } else if (msg.check && screen === 'race' && checkDone) sendRok();
+        if (msg.go && screen === 'race') { startDots(); send({ t: 'gok' }); }
         // връщане по средата на контролно ниво: продължаваме оттам, докъдето е стигнало детето
         if (msg.control && msg.elapsed != null && screen === 'race' && raceCtl) startControl(msg.seed, msg.elapsed, msg.last || 0);
         break;
       case 'go':
-        if (screen === 'race') startDots();
-        if (screen === 'race' && raceCtl && msg.control) startControl(msg.seed, 0, 0);
+        // „race“ се е изгубило – показваме екрана сега
+        if (screen !== 'race' && store.ready && msg.level && (msg.control || msg.dots)) renderRace(msg.level, !!msg.dots, msg.control || null);
+        if (screen !== 'race') break;
+        if (checkNote) { setText(checkNote, ''); checkNote.className = 'check-note'; }
+        startDots();
+        if (raceCtl && msg.control) startControl(msg.seed, msg.elapsed || 0, msg.last || 0);
+        if (msg.control || msg.dots) send({ t: 'gok' });
         break;
       case 'finished':
         if (screen === 'race') {
@@ -202,12 +256,22 @@ export function startPlayer(code) {
       case 'saved':
         break;
       case 'race':
-        if (store.ready) {
-          renderRace(msg.level, !!msg.dots, msg.control || null);
-          // точката тръгва след обратното броене, дори сигналът „go“ да се изгуби
-          if (msg.dots) dotsFallback(7200);
+        if (!store.ready) {
+          toast('Състезанието започна без теб 😢 Довърши патето за следващото!', 5000);
+          break;
         }
-        else toast('Състезанието започна без теб 😢 Довърши патето за следващото!', 5000);
+        // същото ниво, екранът вече е отворен: повторна проверка или край на проверката
+        if (screen === 'race' && raceLevel === msg.level && raceCtl === (msg.control || null) && raceBoost === (!!msg.dots && !msg.control)) {
+          if (msg.check) { if (checkDone) sendRok(); }
+          else {
+            endPractice();
+            if (msg.dots) dotsFallback(7200);
+          }
+          break;
+        }
+        renderRace(msg.level, !!msg.dots, msg.control || null, !!msg.check);
+        // точката тръгва след обратното броене, дори сигналът „go“ да се изгуби
+        if (msg.dots && !msg.check) dotsFallback(7200);
         break;
       case 'event':
         if (screen === 'race') showEvent(msg.text);
@@ -315,7 +379,7 @@ export function startPlayer(code) {
   let eventBox = null;
   let eventTimer = null;
   let raceLevel = 1;
-  function renderRace(level, dots = false, control = null) {
+  function renderRace(level, dots = false, control = null, practice = false) {
     stopDots();
     stopControl();
     screen = 'race';
@@ -325,6 +389,7 @@ export function startPlayer(code) {
     ctlSeq = null;
     hits = 0;
     eventBox = el('div', { class: 'event-box' });
+    checkNote = el('div', { class: 'check-note' });
     // червената точка – в контролното ниво с точки и в напредналите нива
     hitBox = dots || control ? el('div', { class: 'hit-count' }, '🎯 0') : null;
     dotLayer = dots || control === 'dots' ? el('div', { class: 'dot-layer' }) : null;
@@ -352,6 +417,7 @@ export function startPlayer(code) {
     show(el('div', { class: 'screen center race-phone' + (control ? ' control' : '') },
       level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
       el('h1', {}, title),
+      checkNote,
       control ? null : el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
       letterBox,
       letterChoices,
@@ -362,6 +428,76 @@ export function startPlayer(code) {
       eventBox,
       dotLayer,
     ));
+    if (practice) startPractice();
+  }
+
+  // ---------- Проба преди старта ----------
+  // В нивата с управление детето уцелва една пробна точка / буква / отговор.
+  // Така учителят вижда, че е свързано и може да играе.
+  let checkNote = null;
+  let checkDone = false;
+  function sendRok() {
+    send({ t: 'rok', level: raceLevel, v: VERSION });
+  }
+
+  function startPractice() {
+    checkDone = false;
+    if (!raceCtl && !raceBoost) {
+      checkDone = true;
+      sendRok();
+      return;
+    }
+    let item;
+    let text;
+    if (raceCtl === 'letters') {
+      const ch = 'ADFJKLS'[Math.floor(Math.random() * 7)];
+      item = { ch, i: 0 };
+      text = `👉 Проба: натисни буквата ${ch}, за да покажеш, че си готов!`;
+    } else if (raceCtl === 'binary') {
+      const v = 1 + Math.floor(Math.random() * 15);
+      item = { v, bits: v.toString(2).padStart(4, '0'), options: [v, v ^ 1, v ^ 2, v ^ 4, v ^ 8].sort((a, b) => a - b), i: 0 };
+      text = '👉 Проба: избери колко е това число, за да покажеш, че си готов!';
+    } else {
+      item = { x: 50, y: 62, i: 0 };
+      text = '👉 Проба: уцели червената точка, за да покажеш, че си готов!';
+    }
+    setText(checkNote, text);
+    checkNote.className = 'check-note on';
+    const cur = { item, at: performance.now(), life: 600000, done: false, practice: true };
+    ctlCur = cur;
+    if (raceCtl === 'letters') showLetter(cur);
+    else if (raceCtl === 'binary') showBinary(cur);
+    else {
+      showDot(cur, 100);
+      if (ctlDot) ctlDot.classList.add('practice');
+    }
+  }
+
+  function practiceDone() {
+    checkDone = true;
+    sendRok();
+    if (navigator.vibrate) navigator.vibrate(60);
+    setText(checkNote, '✅ Готов! Чакай учителя да пусне състезанието…');
+    checkNote.className = 'check-note done';
+  }
+
+  // учителят пусна състезанието: махаме пробата
+  function endPractice() {
+    if (ctlCur && ctlCur.practice) {
+      ctlCur.done = true;
+      ctlCur = null;
+      if (ctlDot) { ctlDot.remove(); ctlDot = null; }
+      if (letterBox) { letterBox.className = 'letter-box'; setText(letterBox.querySelector('.ch'), '…'); restartBar(letterBox, 0); }
+      if (binBox) {
+        binBox.className = 'bin-box';
+        binBox.querySelector('.bits').replaceChildren(el('span', { class: 'wait' }, '…'));
+        binChoices.replaceChildren();
+      }
+    }
+    if (checkNote) {
+      setText(checkNote, '🏁 Започваме! Гледай големия екран…');
+      checkNote.className = 'check-note go';
+    }
   }
 
   // ---------- Контролни нива: точки / букви / двоични числа ----------
@@ -392,6 +528,8 @@ export function startPlayer(code) {
     while (ctlSeq.index < last) ctlSeq.next(); // след връщане: без повторение
     ctlT0 = performance.now() - (elapsed || 0);
     ctlDone = false;
+    if (checkNote) { setText(checkNote, ''); checkNote.className = 'check-note'; }
+    if (ctlDot) { ctlDot.remove(); ctlDot = null; }
     nextItem(0);
   }
 
@@ -427,7 +565,14 @@ export function startPlayer(code) {
 
   // вярно (ok) или грешно; при вярно – веднага следващото, при грешно – кратка пауза
   function answer(cur, ok) {
-    if (!cur || cur.done || ctlCur !== cur || ctlDone) return false;
+    if (!cur || cur.done || ctlCur !== cur) return false;
+    if (cur.practice) {
+      if (!ok) { if (navigator.vibrate) navigator.vibrate([40, 40, 40]); return true; } // пробвай пак
+      cur.done = true;
+      practiceDone();
+      return true;
+    }
+    if (ctlDone) return false;
     cur.done = true;
     clearTimeout(ctlTimer);
     if (ok) {
@@ -664,6 +809,39 @@ export function startPlayer(code) {
       el('button', { class: 'btn big', onclick: () => location.reload() }, 'Влез отново'),
     ));
   }
+
+  // Играта е отворена в два раздела с едно и също дете: новият раздел поема,
+  // старият спира (иначе двата се изритват един друг и връзката „мига“).
+  function stopHere() {
+    stopped = true;
+    clearTimeout(retryTimer);
+    clearTimeout(fallbackTimer);
+    stopDots();
+    stopControl();
+    if (relay) { try { relay.destroy(); } catch (e) { /* ignore */ } relay = null; }
+    const p = peer;
+    peer = null;
+    conn = null;
+    connected = false;
+    if (p) { try { p.destroy(); } catch (e) { /* ignore */ } }
+    setStatus('');
+    screen = 'kicked';
+    show(el('div', { class: 'screen center narrow' },
+      el('div', { class: 'big-emoji' }, '🦆'),
+      el('h1', {}, 'Играта е отворена в друг раздел'),
+      el('p', {}, 'Играй в другия раздел. Ако искаш да играеш тук, натисни бутона.'),
+      el('button', { class: 'btn big', onclick: () => location.reload() }, '↻ Играй тук'),
+    ));
+  }
+  try {
+    const chan = new BroadcastChannel('duckgame-player');
+    const tabId = uid();
+    chan.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.from !== tabId && m.t === 'takeover' && !stopped) stopHere();
+    };
+    chan.postMessage({ t: 'takeover', from: tabId });
+  } catch (e) { /* стар браузър */ }
 
   // старт
   if (!store.name) renderName();

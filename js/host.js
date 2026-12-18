@@ -167,6 +167,8 @@ export function startHost() {
       p.conn = conn;
       p.online = true;
       p.name = name;
+      p.v = Number(msg.v) || 0;
+      p.lastSeen = Date.now();
       if (typeof msg.image === 'string' && msg.image.startsWith('data:image/')) {
         p.image = msg.image;
         p.ready = true;
@@ -174,16 +176,30 @@ export function startHost() {
         p.ready = false;
       }
       save();
-      renderPlayers();
       if (msg.v && VERSION && msg.v > VERSION) showUpdateBanner();
-      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: raceDots, control: phase === 'race' ? raceControl : null, level: tour.level,
+      const racing = phase === 'race' || phase === 'check';
+      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: racing && raceDots, control: racing ? raceControl : null,
+        level: phase === 'check' ? check.level : tour.level, check: phase === 'check',
         seed: ctlSeed, elapsed: ctlStart ? performance.now() - ctlStart : null, last: ctlState.get(id)?.i || 0 });
+      renderPlayers();
       if ((phase === 'results' || phase === 'final') && lastMsgs.has(id)) send(p, lastMsgs.get(id));
       return;
     }
     const p = players.get(conn._pid);
     if (!p) return;
-    if (msg.t === 'drawing' && typeof msg.image === 'string' && msg.image.startsWith('data:image/')) {
+    p.lastSeen = Date.now();
+    if (msg.t === 'pong') {
+      p.pong = true;
+    } else if (msg.t === 'rok') {
+      // детето е на екрана за състезанието и е уцелило пробната точка / буква / отговор
+      p.v = Number(msg.v) || p.v;
+      if (phase === 'check' && check && msg.level === check.level) {
+        check.ok.add(p.id);
+        renderPlayers();
+      }
+    } else if (msg.t === 'gok') {
+      goPending.delete(p.id);
+    } else if (msg.t === 'drawing' && typeof msg.image === 'string' && msg.image.startsWith('data:image/')) {
       p.image = msg.image;
       p.ready = true;
       save();
@@ -300,6 +316,7 @@ export function startHost() {
   }
 
   function renderPlayers() {
+    if (phase === 'check') { renderCheckList(); return; }
     if (phase !== 'lobby' || !ui.grid) return;
     const list = [...players.values()];
     ui.grid.replaceChildren(...(list.length ? list.map(playerCard) : [
@@ -383,19 +400,124 @@ export function startHost() {
   }
 
   // ---------- Състезание ----------
+  // ---------- Проверка преди старта ----------
+  // Всички деца получават екрана за състезанието. В нивата с контрол всяко дете
+  // уцелва пробна точка / буква / отговор – така учителят вижда кой наистина може да играе.
+  let check = null; // { level, ok: Set, timer, autoAt, kicked: Set }
+  const racersNow = () => [...players.values()].filter((p) => p.ready && p.image);
+  const isOnline = (p) => p.bot || (p.online && p.conn && p.conn.open);
+
   function startRace() {
-    const racers = [...players.values()].filter((p) => p.ready && p.image);
-    if (!racers.length) return;
+    if (!racersNow().length) return;
     unlockAudio();
-    phase = 'race';
-    document.body.classList.add('racing');
     const level = tour.level;
     const info = levelInfo(level);
     lastMsgs.clear();
     stopControl();
-    raceControl = info.control; // 'dots' / 'letters' / null
+    raceControl = info.control; // 'dots' / 'letters' / 'binary' / null
     raceDots = !raceControl && info.tier >= DOTS_LEVEL;
-    broadcast({ t: 'race', level, dots: raceDots, control: raceControl });
+    phase = 'check';
+    document.body.classList.remove('racing');
+    check = { level, ok: new Set(), started: Date.now(), kicked: new Map(), autoAt: 0, tap: !!(raceControl || raceDots) };
+    broadcast({ t: 'race', level, dots: raceDots, control: raceControl, check: true });
+    ui.checkList = el('div', { class: 'check-grid' });
+    ui.checkCount = el('div', { class: 'check-count' });
+    ui.checkGo = el('button', { class: 'btn big primary', onclick: () => beginRace() }, '▶ Старт');
+    const what = { dots: 'да уцели пробната червена точка', letters: 'да натисне пробната буква', binary: 'да избере верния отговор на пробното число' }[raceControl]
+      || (raceDots ? 'да уцели пробната червена точка' : null);
+    show(el('div', { class: 'host check-screen' },
+      el('h1', {}, `🔍 Проверка преди ниво ${level}: „${info.title}“`),
+      el('p', { class: 'lead' }, what
+        ? `Всяко дете трябва ${what} на своя екран. Така знаем, че е свързано и може да управлява.`
+        : 'Проверяваме дали всички са свързани…'),
+      ui.checkList,
+      el('div', { class: 'start-row' }, ui.checkCount, ui.checkGo),
+      el('div', { class: 'small-row' },
+        el('button', { class: 'btn small', onclick: () => resendCheck(true) }, '📨 Изпрати пак на чакащите'),
+        el('button', { class: 'btn small', onclick: () => { endCheck(); broadcast({ t: 'lobby' }); renderLobby(); } }, '↩ Назад'),
+      ),
+      el('p', { class: 'muted small' }, 'Дете с ⏳ дълго време: нека презареди страницата (F5). Ако не помогне – да затвори раздела и да отвори линка отново.'),
+    ));
+    renderCheckList();
+    check.timer = setInterval(() => { resendCheck(false); renderCheckList(); }, 2500);
+  }
+
+  function endCheck() {
+    if (check) clearInterval(check.timer);
+    check = null;
+  }
+
+  // статус на едно дете по време на проверката
+  function checkStatus(p) {
+    if (p.bot) return ['ok', '🤖 Тестово'];
+    if (!isOnline(p)) return ['off', '🔌 Няма връзка'];
+    if (p.v && VERSION && p.v < VERSION && !check.ok.has(p.id)) {
+      return Date.now() - (check.kicked.get(p.id) || Date.now()) > 5000
+        ? ['old', '⚠️ Стара версия – нека натисне Ctrl+Shift+R']
+        : ['old', '🔄 Стара версия – презарежда се…'];
+    }
+    if (check.ok.has(p.id)) return ['ok', '✅ Готов'];
+    return ['wait', check.tap ? '⏳ Чакаме да натисне' : '⏳ Чакаме…'];
+  }
+
+  function renderCheckList() {
+    if (phase !== 'check' || !check || !ui.checkList) return;
+    const list = racersNow();
+    let ok = 0;
+    ui.checkList.replaceChildren(...list.map((p) => {
+      const [st, text] = checkStatus(p);
+      if (st === 'ok') ok++;
+      return el('div', { class: 'check-card ' + st },
+        el('img', { src: p.image, alt: '' }),
+        el('div', { class: 'pname' }, p.name),
+        el('div', { class: 'pstatus' }, text));
+    }));
+    const missing = list.length - ok;
+    setText(ui.checkCount, `Готови: ${ok} от ${list.length}`);
+    if (!missing) {
+      setText(ui.checkGo, '▶ Всички са готови! Започваме…');
+      // всички са готови -> тръгваме сами след малко
+      if (!check.autoAt) check.autoAt = setTimeout(() => { if (phase === 'check') beginRace(); }, 1500);
+    } else {
+      if (check.autoAt) { clearTimeout(check.autoAt); check.autoAt = 0; }
+      setText(ui.checkGo, `▶ Старт без чакащите (${missing})`);
+      // в нивата без управление не чакаме дълго – изненадите не зависят от децата
+      if (!check.tap && Date.now() - check.started > 6000) beginRace();
+    }
+  }
+
+  // На децата, които още не са потвърдили: пак пращаме екрана; ако са със стара
+  // версия – ги караме да се презаредят.
+  function resendCheck(manual) {
+    if (phase !== 'check' || !check) return;
+    for (const p of racersNow()) {
+      if (p.bot || check.ok.has(p.id) || !isOnline(p)) continue;
+      if (p.v && VERSION && p.v < VERSION) {
+        if (check.kicked.has(p.id) && !manual) continue;
+        check.kicked.set(p.id, Date.now());
+        send(p, { t: 'reload', v: VERSION });
+        // по-старите версии не знаят „reload“: връщаме ги в чакалнята и затваряме връзката –
+        // при новото свързване сами се презареждат
+        send(p, { t: 'lobby' });
+        const c = p.conn;
+        setTimeout(() => { try { c && c.close(); } catch (e) { /* ignore */ } }, 500);
+        continue;
+      }
+      send(p, { t: 'race', level: check.level, dots: raceDots, control: raceControl, check: true });
+    }
+  }
+
+  function beginRace() {
+    if (phase !== 'check' || !check) return;
+    const level = check.level;
+    if (check.autoAt) clearTimeout(check.autoAt);
+    endCheck();
+    const racers = racersNow();
+    if (!racers.length) { renderLobby(); return; }
+    phase = 'race';
+    document.body.classList.add('racing');
+    // край на проверката: децата махат пробата и гледат големия екран
+    broadcast({ t: 'race', level, dots: raceDots, control: raceControl, check: false });
     const canvas = el('canvas', { class: 'race-canvas' });
     const stopBtn = el('button', { class: 'btn small race-stop', onclick: () => {
       if (!confirm('Да спра ли състезанието?')) return;
@@ -416,7 +538,17 @@ export function startHost() {
           ctlSeed = Math.floor(Math.random() * 2 ** 31);
           runControl(raceControl, racers);
         }
-        broadcast({ t: 'go', seed: ctlSeed, control: raceControl }); // децата вече могат да цъкат
+        broadcast(goMsg()); // децата вече могат да цъкат
+        // докато детето не потвърди „go“, му го пращаме пак (ако съобщението се е изгубило)
+        if (raceControl || raceDots) {
+          goPending = new Set(racers.filter((p) => !p.bot).map((p) => p.id));
+          clearInterval(goTimer);
+          let tries = 0;
+          goTimer = setInterval(() => {
+            if (!race || phase !== 'race' || !goPending.size || ++tries > 20) { clearInterval(goTimer); return; }
+            for (const id of goPending) send(players.get(id), goMsg(id));
+          }, 1500);
+        }
       },
       onDuckFinish: (id, place) => send(players.get(id), { t: 'finished', place }),
       onFinish: (ranking) => { stopControl(); showResults(ranking, level); },
@@ -437,7 +569,16 @@ export function startHost() {
     binary: '🔢 Колко е двоичното число? Избирайте верния отговор!',
   };
 
+  let goPending = new Set();
+  let goTimer = null;
+  function goMsg(id) {
+    return { t: 'go', seed: ctlSeed, control: raceControl, dots: raceDots, level: tour.level,
+      elapsed: ctlStart ? performance.now() - ctlStart : 0, last: (id && ctlState.get(id)?.i) || 0 };
+  }
+
   function stopControl() {
+    clearInterval(goTimer);
+    goPending = new Set();
     botTimers.forEach(clearTimeout);
     botTimers = [];
     ctlStart = 0;
@@ -715,6 +856,24 @@ export function startHost() {
       el('button', { class: 'btn big', onclick: () => location.reload() }, '↻ Отвори играта тук'),
     ));
   }
+  // Пулс: на всеки 3 секунди „ping“ до всички деца. Ако дете не отговаря 15 секунди,
+  // връзката му е „умряла“ без да се затвори – затваряме я, за да се свърже наново.
+  setInterval(() => {
+    if (stopped) return;
+    broadcast({ t: 'ping' });
+    const now = Date.now();
+    let changed = false;
+    for (const p of players.values()) {
+      if (!p.conn || !p.pong || now - (p.lastSeen || 0) < 15000) continue;
+      const c = p.conn;
+      p.conn = null;
+      p.online = false;
+      changed = true;
+      try { c.close(); } catch (e) { /* ignore */ }
+    }
+    if (changed) renderPlayers();
+  }, 3000);
+
   function begin() {
     renderLobby();
     createPeer();

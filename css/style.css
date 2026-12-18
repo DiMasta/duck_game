@@ -421,3 +421,26 @@ img.emoji {
 .taps-list .tname { font-weight: 700; }
 .taps-list b { float: right; margin-left: 10px; color: #c62828; }
 .taps-me { font-size: 1.4rem; font-weight: 800; background: #fff; border: 3px solid #000; border-radius: 14px; padding: 8px 14px; margin: 6px 0; }
+
+/* Проверка преди старта */
+.check-screen { max-width: 1200px; margin: 0 auto; padding: 24px; text-align: center; }
+.check-screen h1 { margin: 6px 0; }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; margin: 18px 0; }
+.check-card { border: 3px solid #000; border-radius: 16px; padding: 10px; background: #fff; transition: background 0.3s; }
+.check-card img { width: 90px; height: 90px; }
+.check-card .pname { font-weight: 800; font-size: 1.1rem; word-break: break-word; }
+.check-card .pstatus { font-weight: 700; margin-top: 4px; }
+.check-card.ok { background: #c8e6c9; }
+.check-card.wait { background: #fff8e1; animation: check-pulse 1.4s ease-in-out infinite; }
+.check-card.off { background: #ffcdd2; }
+.check-card.old { background: #ffe0b2; }
+@keyframes check-pulse { 50% { transform: scale(0.96); } }
+.check-count { font-size: 1.4rem; font-weight: 800; }
+.check-note { font-size: 1.25rem; font-weight: 800; min-height: 0; margin: 4px 0 10px; }
+.check-note:empty { display: none; }
+.check-note.on { background: #fff3cd; border: 3px solid #000; border-radius: 14px; padding: 8px 14px; }
+.check-note.done { background: #c8e6c9; border: 3px solid #000; border-radius: 14px; padding: 8px 14px; }
+.check-note.go { color: #1565c0; }
+.check-screen .start-row, .check-screen .small-row { justify-content: center; margin: 10px 0; }
+.red-dot.practice:not(.hit) { animation: dot-practice 1.2s ease-in-out infinite; }
+@keyframes dot-practice { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
