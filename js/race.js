@@ -28,12 +28,13 @@ const OBSTACLES = {
 };
 
 // Нивата са два вида:
-//  - „контрол“: патето плува САМО когато детето уцели точката / натисне буквата;
+//  - „контрол“ (4, 6, 8): всички плуват еднакво, а всеки удар/верен отговор ускорява патето;
 //  - обикновени: с изненади. „Степента“ (tier) на обикновеното ниво казва кои изненади има.
-export const CONTROL_LEVELS = { 2: 'dots', 4: 'letters' };
+export const CONTROL_LEVELS = { 4: 'dots', 6: 'letters', 8: 'binary' };
 const CONTROL_INFO = {
-  dots: ['Цъкай точката!', 'Патето плува САМО когато уцелиш червената точка. Който е най-бърз – печели!', ['🔴']],
-  letters: ['Бързи пръсти', 'Натисни буквата от екрана си – само така патето плува! Който е най-бърз – печели!', ['⌨️']],
+  dots: ['Цъкай точката!', 'Всички плуват еднакво – всеки удар по червената точка ускорява патето ти. Който е най-бърз – печели!', ['🔴']],
+  letters: ['Бързи пръсти', 'Натискай буквите от екрана си – всяка вярна ускорява патето ти. Който е най-бърз – печели!', ['⌨️']],
+  binary: ['Двоични числа', 'Колко е 4-битовото двоично число? Всеки верен отговор ускорява патето ти!', ['🔢']],
 };
 function tierOf(L) {
   return L - Object.keys(CONTROL_LEVELS).filter((c) => Number(c) < L).length;
@@ -52,7 +53,7 @@ const EVENT_LEVEL = {
 };
 
 // Описание на обикновените нива по степен: заглавие, описание и иконки на новото
-// (ниво 1 = степен 1, ниво 3 = степен 2, ниво 5 = степен 3 …)
+// (нива 1–3 = степени 1–3, ниво 5 = степен 4, ниво 7 = степен 5, ниво 9 = степен 6 …)
 const LEVELS = {
   1: ['Загрявка', 'Спокойна вода… но патенцата понякога заспиват', ['😴']],
   2: ['Рибки', 'Внимавай! Рибки дърпат назад… и МЕГА ОБРАТ – някое от последните излита напред!', ['🐟', '⚡']],
@@ -92,8 +93,10 @@ export function levelInfo(level) {
   };
 }
 
-// Контролно ниво: колко напред мести един удар (q = 0 бавно … 1 мигновено)
-const CONTROL_HITS = 20; // толкова бързи удара стигат до финала
+// Контролно ниво: всички плуват с еднаква скорост (без цъкане финалът е след ~90 сек),
+// а всеки удар бутва патето напред (q = 0 бавно … 1 мигновено)
+const CONTROL_BASE = 1 / 90;
+const CONTROL_STEP = { dots: 1 / 45, letters: 1 / 40, binary: 1 / 22 };
 
 const DROUGHT_LEN = 6.2; // секунди: пресъхване, суша, дъжд, пълнене
 const THUNDER_LEN = 3.8; // секунди: гръмотевична буря над един ред
@@ -282,7 +285,7 @@ export class Race {
     if (this.state === 'done') {
       if (!this.reported && this.t >= this.endAt) {
         this.reported = true;
-        if (this.cb.onFinish) this.cb.onFinish(this.order.map((d) => ({ id: d.id, name: d.name, image: d.img.src, place: d.place })));
+        if (this.cb.onFinish) this.cb.onFinish(this.order.map((d) => ({ id: d.id, name: d.name, image: d.img.src, place: d.place, taps: d.taps || 0 })));
       }
       return;
     }
@@ -343,8 +346,9 @@ export class Race {
       }
       const prev = d.pos;
       if (this.control) {
-        // контролно ниво: само ударите на детето местят патето (точно до спечеленото място)
-        if (d.ctl > d.pos) d.pos = Math.min(d.ctl, d.pos + Math.max((d.ctl - d.pos) * dt * 9, dt * 0.02));
+        // контролно ниво: еднаква скорост за всички + бутване при всеки удар
+        d.ctl = (d.ctl || 0) + CONTROL_BASE * dt;
+        if (d.ctl > d.pos) d.pos = Math.min(d.ctl, 1, d.pos + Math.max((d.ctl - d.pos) * dt * 9, CONTROL_BASE * dt));
       } else if (!frozen) {
         const lag = leaderPos - d.pos;
         const rb = 1 + Math.min(lag * 1.6, 0.9); // изоставащите леко наваксват
@@ -371,12 +375,7 @@ export class Race {
       if (d.pos >= 1 && !d.finished) this.finish(d);
     }
 
-    if (this.control) {
-      // ако никой не стигне финала (напр. всички спрат да цъкат) – край след 2 минути
-      if (this.firstFinishAt == null && this.t - this.raceStart > 120) this.firstFinishAt = this.t - 9;
-    } else {
-      this.maybeEvent();
-    }
+    if (!this.control) this.maybeEvent();
 
     if (this.firstFinishAt != null && this.endAt == null) {
       const allDone = this.ducks.every((d) => d.finished);
@@ -411,7 +410,7 @@ export class Race {
     if (this.state !== 'race' || !this.control) return false;
     const d = this.ducks.find((x) => x.id === id);
     if (!d || d.finished) return false;
-    const step = (1 / CONTROL_HITS) * (0.55 + 0.45 * clamp(q, 0, 1));
+    const step = CONTROL_STEP[this.control] * (0.55 + 0.45 * clamp(q, 0, 1));
     d.ctl = Math.min(1, (d.ctl || d.pos) + step);
     d.taps = (d.taps || 0) + 1;
     const { x, y } = this.duckXY(d);

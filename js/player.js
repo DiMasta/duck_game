@@ -4,6 +4,7 @@ import { el, show, toast, ordinal, medal, cleanName, setText } from './ui.js';
 import { PREFIX, peerOptions, uid, NET_ERRORS, baseUrl, extraParams, VERSION } from './net.js';
 import { Painter } from './paint.js';
 import { RelayLink } from './relay.js';
+import { makeSequence, difficulty, itemLife, dotSize } from './control.js';
 
 const KEY = 'duckgame-player';
 
@@ -182,15 +183,12 @@ export function startPlayer(code) {
           if (msg.dots) dotsFallback(msg.go ? 200 : 3000);
         }
         if (msg.go && screen === 'race') startDots();
+        // връщане по средата на контролно ниво: продължаваме оттам, докъдето е стигнало детето
+        if (msg.control && msg.elapsed != null && screen === 'race' && raceCtl) startControl(msg.seed, msg.elapsed, msg.last || 0);
         break;
       case 'go':
         if (screen === 'race') startDots();
-        break;
-      case 'cdot':
-        if (screen === 'race' && raceCtl === 'dots' && !ctlDone) showCtlDot(msg);
-        break;
-      case 'clet':
-        if (screen === 'race' && raceCtl === 'letters' && !ctlDone) showLetter(msg);
+        if (screen === 'race' && raceCtl && msg.control) startControl(msg.seed, 0, 0);
         break;
       case 'finished':
         if (screen === 'race') {
@@ -324,7 +322,7 @@ export function startPlayer(code) {
     raceLevel = level || raceLevel;
     raceBoost = dots && !control;
     raceCtl = control;
-    ctlDone = false;
+    ctlSeq = null;
     hits = 0;
     eventBox = el('div', { class: 'event-box' });
     // червената точка – в контролното ниво с точки и в напредналите нива
@@ -332,17 +330,24 @@ export function startPlayer(code) {
     dotLayer = dots || control === 'dots' ? el('div', { class: 'dot-layer' }) : null;
     letterBox = null;
     letterChoices = null;
+    binBox = null;
+    binChoices = null;
     let title = '📺 Гледай големия екран!';
     let lead = dots ? 'Цъкай (или докосвай) червената точка 🔴 – всеки удар ускорява патето ти! 🚀' : 'Твоето пате плува! Стискай палци! 🤞';
     if (control === 'dots') {
       title = '🔴 Цъкай точката!';
-      lead = 'Патето ти плува САМО когато уцелиш червената точка. Колкото по-бързо – толкова по-далеч! 🚀';
+      lead = 'Всички патета плуват еднакво, но всеки удар по червената точка ускорява твоето! Колкото по-бързо – толкова по-далеч! 🚀';
     } else if (control === 'letters') {
       title = '⌨️ Бързи пръсти!';
-      lead = 'Натисни на клавиатурата буквата, която се появи. Само така патето ти плува! Колкото по-бързо – толкова по-далеч! 🚀';
+      lead = 'Натисни на клавиатурата буквата, която се появи. Всяка вярна ускорява патето ти – веднага идва следващата! 🚀';
       letterBox = el('div', { class: 'letter-box' }, el('span', { class: 'ch' }, '…'), el('span', { class: 'bar' }));
       // на телефон/таблет без клавиатура – бутони с букви
       if (window.matchMedia && matchMedia('(pointer: coarse)').matches) letterChoices = el('div', { class: 'letter-choices' });
+    } else if (control === 'binary') {
+      title = '🔢 Двоични числа!';
+      lead = 'Колко е това двоично число? Избери верния отговор – всеки верен ускорява патето ти! 🚀';
+      binBox = el('div', { class: 'bin-box' }, el('div', { class: 'bits' }, el('span', { class: 'wait' }, '…')), el('span', { class: 'bar' }));
+      binChoices = el('div', { class: 'bin-choices' });
     }
     show(el('div', { class: 'screen center race-phone' + (control ? ' control' : '') },
       level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
@@ -350,6 +355,8 @@ export function startPlayer(code) {
       control ? null : el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
       letterBox,
       letterChoices,
+      binBox,
+      binChoices,
       el('p', { class: 'lead' }, lead),
       hitBox,
       eventBox,
@@ -357,20 +364,35 @@ export function startPlayer(code) {
     ));
   }
 
-  // ---------- Контролни нива: точки / букви, изпратени от учителя ----------
+  // ---------- Контролни нива: точки / букви / двоични числа ----------
+  // Всички деца имат една и съща поредица; уцели ли детето – веднага идва следващото.
   let raceCtl = null;
   let raceBoost = false;
-  let ctlDone = false;
+  let ctlDone = true;
+  let ctlSeq = null;
+  let ctlT0 = 0;
+  let ctlCur = null; // { item, at, life, done }
+  let ctlTimer = null;
   let ctlDot = null;
   let letterBox = null;
   let letterChoices = null;
-  let curLetter = null; // { n, ch, at, done, timer }
+  let binBox = null;
+  let binChoices = null;
 
   function stopControl() {
+    clearTimeout(ctlTimer);
     if (ctlDot) { ctlDot.remove(); ctlDot = null; }
-    if (curLetter) clearTimeout(curLetter.timer);
-    curLetter = null;
+    ctlCur = null;
     ctlDone = true;
+  }
+
+  function startControl(seed, elapsed, last) {
+    if (!raceCtl || ctlSeq) return; // вече тече (или е свършило) за това състезание
+    ctlSeq = makeSequence(raceCtl, seed >>> 0);
+    while (ctlSeq.index < last) ctlSeq.next(); // след връщане: без повторение
+    ctlT0 = performance.now() - (elapsed || 0);
+    ctlDone = false;
+    nextItem(0);
   }
 
   function countHit() {
@@ -379,23 +401,60 @@ export function startPlayer(code) {
     if (navigator.vibrate) navigator.vibrate(25);
   }
 
-  function showCtlDot({ n, x, y, size, life }) {
+  function nextItem(delay) {
+    clearTimeout(ctlTimer);
+    ctlTimer = setTimeout(() => {
+      if (ctlDone || screen !== 'race') return;
+      const k = difficulty(performance.now() - ctlT0);
+      const life = itemLife(raceCtl, k);
+      const item = ctlSeq.next();
+      const cur = { item, at: performance.now(), life, done: false };
+      ctlCur = cur;
+      if (raceCtl === 'dots') showDot(cur, dotSize(k));
+      else if (raceCtl === 'letters') showLetter(cur);
+      else showBinary(cur);
+      // не успя навреме – идва следващото
+      ctlTimer = setTimeout(() => {
+        if (ctlCur !== cur || cur.done) return;
+        cur.done = true;
+        if (ctlDot) { ctlDot.remove(); ctlDot = null; }
+        if (letterBox) letterBox.className = 'letter-box miss';
+        if (binBox) binBox.className = 'bin-box miss';
+        nextItem(250);
+      }, life);
+    }, delay);
+  }
+
+  // вярно (ok) или грешно; при вярно – веднага следващото, при грешно – кратка пауза
+  function answer(cur, ok) {
+    if (!cur || cur.done || ctlCur !== cur || ctlDone) return false;
+    cur.done = true;
+    clearTimeout(ctlTimer);
+    if (ok) {
+      const q = 1 - Math.min(1, (performance.now() - cur.at) / cur.life);
+      send({ t: 'chit', i: cur.item.i, q: Math.round(q * 1000) / 1000 });
+      countHit();
+      nextItem(raceCtl === 'dots' ? 0 : 150);
+    } else {
+      if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
+      nextItem(600);
+    }
+    return true;
+  }
+
+  function showDot(cur, size) {
     if (!dotLayer) return;
     if (ctlDot) ctlDot.remove();
-    const at = performance.now();
+    const { x, y } = cur.item;
     const dot = el('button', { class: 'red-dot', 'aria-label': 'Удари точката' });
     dot.style.width = dot.style.height = size + 'px';
     dot.style.left = `calc(${x}% - ${size / 2}px)`;
     dot.style.top = `calc(${y}% - ${size / 2}px)`;
-    dot.style.animationDuration = life + 'ms';
-    let done = false;
+    dot.style.animationDuration = cur.life + 'ms';
     dot.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (done) return;
-      done = true;
-      send({ t: 'chit', n, rt: Math.round(performance.now() - at) });
-      countHit();
+      if (!answer(cur, true)) return;
       dot.classList.add('hit');
       const plus = el('div', { class: 'dot-plus' }, '🚀');
       plus.style.left = dot.style.left;
@@ -407,59 +466,67 @@ export function startPlayer(code) {
     });
     ctlDot = dot;
     dotLayer.append(dot);
-    setTimeout(() => { if (ctlDot === dot) { dot.remove(); ctlDot = null; } }, life);
   }
 
-  function showLetter({ n, ch, life }) {
-    if (!letterBox) return;
-    if (curLetter) clearTimeout(curLetter.timer);
-    const cur = { n, ch, at: performance.now(), done: false };
-    curLetter = cur;
-    letterBox.className = 'letter-box on';
-    setText(letterBox.querySelector('.ch'), ch);
-    const bar = letterBox.querySelector('.bar');
+  function restartBar(box, life) {
+    const bar = box.querySelector('.bar');
     bar.style.animation = 'none';
     void bar.offsetWidth;
     bar.style.animation = `letter-time ${life}ms linear forwards`;
+  }
+
+  function showLetter(cur) {
+    if (!letterBox) return;
+    const { ch } = cur.item;
+    letterBox.className = 'letter-box on';
+    setText(letterBox.querySelector('.ch'), ch);
+    restartBar(letterBox, cur.life);
     if (letterChoices) {
       const opts = new Set([ch]);
       while (opts.size < 6) opts.add('ABCDEFGHIJKLMNOPQRSTUVWXYZ'[Math.floor(Math.random() * 26)]);
       letterChoices.replaceChildren(...[...opts].sort(() => Math.random() - 0.5).map((c) => {
         const b = el('button', { class: 'letter-btn' }, c);
-        b.addEventListener('pointerdown', (e) => { e.preventDefault(); answerLetter(c === ch); });
+        b.addEventListener('pointerdown', (e) => { e.preventDefault(); pressLetter(c === ch); });
         return b;
       }));
     }
-    cur.timer = setTimeout(() => {
-      if (curLetter !== cur) return;
-      if (!cur.done) letterBox.className = 'letter-box miss';
-      curLetter = null;
-    }, life);
   }
 
-  function answerLetter(ok) {
-    const cur = curLetter;
-    if (!cur || cur.done || !letterBox) return;
-    cur.done = true;
-    if (ok) {
-      send({ t: 'chit', n: cur.n, rt: Math.round(performance.now() - cur.at) });
-      countHit();
-      letterBox.className = 'letter-box good';
-    } else {
-      // грешна буква: тази се губи
-      letterBox.className = 'letter-box bad';
-      if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
-    }
+  function pressLetter(ok) {
+    const cur = ctlCur;
+    if (!answer(cur, ok) || !letterBox) return;
+    letterBox.className = 'letter-box ' + (ok ? 'good' : 'bad');
+  }
+
+  function showBinary(cur) {
+    if (!binBox) return;
+    const { bits, options, v } = cur.item;
+    binBox.className = 'bin-box on';
+    binBox.querySelector('.bits').replaceChildren(...[...bits].map((b, j) =>
+      el('div', { class: 'bit' }, el('small', {}, String(8 >> j)), el('span', {}, b))));
+    restartBar(binBox, cur.life);
+    binChoices.replaceChildren(...options.map((o) => {
+      const b = el('button', { class: 'bin-opt' }, String(o));
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const ok = o === v;
+        if (!answer(cur, ok)) return;
+        b.classList.add(ok ? 'good' : 'bad');
+        binBox.className = 'bin-box ' + (ok ? 'good' : 'bad');
+      });
+      return b;
+    }));
   }
 
   window.addEventListener('keydown', (e) => {
-    if (screen !== 'race' || raceCtl !== 'letters' || !curLetter || curLetter.done) return;
+    if (screen !== 'race' || raceCtl !== 'letters' || !ctlCur || ctlCur.done) return;
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const letterKey = /^Key[A-Z]$/.test(e.code);
     if (!letterKey && !(e.key && e.key.length === 1)) return;
     e.preventDefault();
     // e.code = физическият клавиш: работи и при българска (кирилска) подредба
-    answerLetter(e.code === 'Key' + curLetter.ch || (e.key || '').toUpperCase() === curLetter.ch);
+    const ch = ctlCur.item.ch;
+    pressLetter(e.code === 'Key' + ch || (e.key || '').toUpperCase() === ch);
   });
 
   // ---------- Червената точка ----------
@@ -497,7 +564,7 @@ export function startPlayer(code) {
     dotTimer = setTimeout(() => {
       if (!dotsOn || screen !== 'race' || !dotLayer) return;
       // по-високите нива: по-малка и по-бърза точка
-      const k = Math.max(0, raceLevel - 9); // точката е от ниво 9 нататък
+      const k = Math.max(0, raceLevel - 12); // точката е от ниво 12 нататък
       const size = Math.max(46, 92 - k * 6);
       const life = Math.max(700, rnd(1100, 1700) - k * 70);
       const dot = el('button', { class: 'red-dot', 'aria-label': 'Удари точката' });
@@ -547,7 +614,8 @@ export function startPlayer(code) {
     eventTimer = setTimeout(() => { if (eventBox) eventBox.textContent = ''; }, 3500);
   }
 
-  function renderResult({ place, total, level, gained, points, rank, players }) {
+  function renderResult({ place, total, level, gained, points, rank, players, taps = null }) {
+    if (taps == null && raceCtl) taps = hits;
     stopDots();
     stopControl();
     screen = 'result';
@@ -558,9 +626,11 @@ export function startPlayer(code) {
       el('h1', {}, title),
       el('img', { class: 'my-duck', src: store.image, alt: '' }),
       el('p', { class: 'lead' }, place <= 3 ? `Страхотно, ${store.name}!` : `Браво, ${store.name}! Следващия път може да е твоят ред! 🍀`),
-      el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета${!hits ? '' : raceCtl === 'letters'
-        ? ` · ⌨️ ${hits} ${hits === 1 ? 'вярна буква' : 'верни букви'}`
-        : ` · 🎯 уцели точката ${hits} ${hits === 1 ? 'път' : 'пъти'}`}`),
+      el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета`),
+      raceCtl && taps != null ? el('div', { class: 'taps-me' }, raceCtl === 'letters'
+        ? `⌨️ ${taps} ${taps === 1 ? 'вярна буква' : 'верни букви'}`
+        : raceCtl === 'binary' ? `🔢 ${taps} ${taps === 1 ? 'верен отговор' : 'верни отговора'}`
+          : `🎯 уцели точката ${taps} ${taps === 1 ? 'път' : 'пъти'}`) : null,
       gained ? el('div', { class: 'score-box' },
         el('div', { class: 'gain-big' }, `+${gained} точки`),
         el('div', {}, `Общо: ${points} т. · ${ordinal(rank)} в класирането от ${players}`),

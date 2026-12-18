@@ -384,3 +384,40 @@ img.emoji {
   font: inherit; font-size: 2.2rem; font-weight: 900; width: 76px; height: 76px; border: 3px solid #000;
   border-radius: 16px; background: #fff; color: #000; touch-action: manipulation; cursor: pointer;
 }
+
+/* Двоични числа */
+.bin-box {
+  position: relative; display: flex; flex-direction: column; align-items: center; overflow: hidden;
+  border: 6px solid #000; border-radius: 24px; background: #fff; padding: 14px 18px 22px; user-select: none;
+}
+.bin-box .bits { display: flex; gap: 10px; }
+.bin-box .bit { display: flex; flex-direction: column; align-items: center; }
+.bin-box .bit small { font-size: 1rem; font-weight: 700; color: #777; }
+.bin-box .bit span {
+  font-size: min(16vw, 84px); font-weight: 900; line-height: 1.05; width: 1.1em; text-align: center;
+  border: 3px solid #000; border-radius: 12px; background: #fffde7;
+}
+.bin-box .wait { font-size: 3rem; }
+.bin-box .bar { position: absolute; left: 0; bottom: 0; height: 12px; width: 0; background: #ffb300; }
+.bin-box.good { background: #c8e6c9; }
+.bin-box.bad { background: #ffcdd2; animation: shake 0.3s; }
+.bin-box.miss { background: #eeeeee; color: #9e9e9e; }
+.bin-box.good .bar, .bin-box.bad .bar, .bin-box.miss .bar { animation: none !important; width: 0; }
+.bin-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 14px 0 4px; }
+.bin-opt {
+  font: inherit; font-size: 2rem; font-weight: 900; min-width: 76px; height: 70px; border: 3px solid #000;
+  border-radius: 16px; background: #fff; color: #000; touch-action: manipulation; cursor: pointer;
+}
+.bin-opt:hover { background: #fff8e1; }
+.bin-opt.good { background: #66bb6a; color: #fff; }
+.bin-opt.bad { background: #ef5350; color: #fff; }
+
+/* Колко пъти са уцелили */
+.ptaps { font-size: clamp(1rem, 1.8vw, 1.5rem); font-weight: 800; color: #c62828; }
+.taps-box { background: #fff; border: 3px solid #000; border-radius: 16px; padding: 10px 16px; margin-top: 12px; text-align: left; }
+.taps-box h3 { margin: 0 0 6px; font-size: 1.05rem; }
+.taps-list { margin: 0; padding-left: 26px; columns: 2; column-gap: 48px; column-rule: 2px dashed #ddd; }
+.taps-list li { break-inside: avoid; padding: 2px 0; font-size: 1.1rem; }
+.taps-list .tname { font-weight: 700; }
+.taps-list b { float: right; margin-left: 10px; color: #c62828; }
+.taps-me { font-size: 1.4rem; font-weight: 800; background: #fff; border: 3px solid #000; border-radius: 14px; padding: 8px 14px; margin: 6px 0; }
