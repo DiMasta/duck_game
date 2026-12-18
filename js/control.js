@@ -17,7 +17,66 @@ export function difficulty(elapsedMs) {
 export function itemLife(mode, k) {
   if (mode === 'dots') return Math.round(lerp(1800, 650, k));
   if (mode === 'letters') return Math.round(lerp(2600, 1100, k));
+  if (mode === 'words') return Math.round(lerp(7500, 4500, k)); // четене и мислене
   return Math.round(lerp(7000, 3500, k)); // двоични числа: трябва време за мислене
+}
+
+// ---------- Компютърни думи ----------
+// Съкращение / английска дума -> какво означава
+export const TERMS = [
+  ['RAM', 'памет'], ['CPU', 'процесор'], ['GPU', 'видеокарта'], ['HDD', 'твърд диск'],
+  ['SSD', 'бърз диск'], ['PSU', 'захранване'], ['Motherboard', 'дънна платка'],
+  ['Keyboard', 'клавиатура'], ['Mouse', 'мишка'], ['Screen', 'екран'], ['Speakers', 'колонки'],
+  ['Headphones', 'слушалки'], ['Microphone', 'микрофон'], ['Printer', 'принтер'],
+  ['Scanner', 'скенер'], ['Webcam', 'камера'], ['Fan', 'вентилатор'], ['Battery', 'батерия'],
+  ['Cable', 'кабел'], ['Router', 'рутер'], ['Flash drive', 'флашка'], ['Charger', 'зарядно'],
+  ['Touchpad', 'тъчпад'], ['Laptop', 'лаптоп'], ['Folder', 'папка'], ['File', 'файл'],
+  ['Button', 'бутон'], ['Window', 'прозорец'],
+];
+// Думи с липсваща буква
+export const GAP_WORDS = [
+  'ПРОЦЕСОР', 'КЛАВИАТУРА', 'МИШКА', 'МОНИТОР', 'ПАМЕТ', 'ВИДЕОКАРТА', 'ДЪННА ПЛАТКА',
+  'ЗАХРАНВАНЕ', 'ВЕНТИЛАТОР', 'ПРИНТЕР', 'СКЕНЕР', 'СЛУШАЛКИ', 'МИКРОФОН', 'КОЛОНКИ',
+  'ФЛАШКА', 'КАБЕЛ', 'ЕКРАН', 'КОМПЮТЪР', 'ЛАПТОП', 'ТАБЛЕТ', 'РУТЕР', 'БАТЕРИЯ',
+  'КАМЕРА', 'ТВЪРД ДИСК', 'ПРОГРАМА', 'ИНТЕРНЕТ', 'ПАПКА', 'КУРСОР', 'ПРОЗОРЕЦ',
+  'ТЪЧПАД', 'ДЖОЙСТИК', 'ЗАРЯДНО', 'ЖИЧКА', 'ЩЕПСЕЛ', 'ЧИП',
+];
+const BG = 'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЮЯ';
+const VOWELS = 'АЕИОУЪЮЯ';
+// лесни за бъркане букви
+const LOOK = {
+  Ц: 'СЗЧТ', С: 'ЗЦШ', З: 'СЖЦ', Ж: 'ШЗЧ', Ш: 'ЖЩСЧ', Щ: 'ШЧЦ', Ч: 'ЦШЩ', Ф: 'ВПХ', В: 'ФБ',
+  Б: 'ПВ', П: 'БФ', Д: 'ТЗ', Т: 'Д', Г: 'КХ', К: 'ГХ', Х: 'КГ', Л: 'Р', Р: 'Л', М: 'Н', Н: 'М', Й: 'И',
+};
+// по-интересни букви за липсващата (не винаги първата)
+const TRICKY = 'ЦЖШЩЧФЮЪЯЗСВБДТЙ';
+
+function shuffle(arr, r) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function termItem(r) {
+  const [q, a] = TERMS[Math.floor(r() * TERMS.length)];
+  const wrong = shuffle(TERMS.map((t) => t[1]).filter((m) => m !== a), r).slice(0, 4);
+  return { kind: 'term', q, a, options: shuffle([a, ...wrong], r) };
+}
+
+function gapItem(r) {
+  const word = GAP_WORDS[Math.floor(r() * GAP_WORDS.length)];
+  const idx = [...word].map((c, i) => i).filter((i) => word[i] !== ' ');
+  const tricky = idx.filter((i) => TRICKY.includes(word[i]) && i > 0);
+  const pool = tricky.length && r() < 0.75 ? tricky : idx;
+  const at = pool[Math.floor(r() * pool.length)];
+  const a = word[at];
+  const opts = new Set([a]);
+  const similar = shuffle([...(LOOK[a] || ''), ...(VOWELS.includes(a) ? VOWELS : '')], r);
+  for (const c of similar) { if (opts.size >= 3) break; if (c !== a) opts.add(c); }
+  while (opts.size < 5) opts.add(BG[Math.floor(r() * BG.length)]);
+  return { kind: 'gap', word, at, a, options: shuffle([...opts], r) };
 }
 
 // Размер на точката (CSS пиксели)
@@ -36,8 +95,31 @@ function rng(seed) {
   };
 }
 
+// Смесено ниво: видовете се редуват (никога два еднакви един след друг)
+function makeMix(types, seed) {
+  const r = rng(seed ^ 0x5bd1e995);
+  const subs = Object.fromEntries(types.map((t, k) => [t, makeSequence(t, (seed + 7919 * (k + 1)) >>> 0)]));
+  let i = 0;
+  let prev = null;
+  return {
+    get index() { return i; },
+    next() {
+      i++;
+      const pool = types.length > 1 ? types.filter((t) => t !== prev) : types;
+      const type = pool[Math.floor(r() * pool.length)];
+      prev = type;
+      const item = subs[type].next();
+      item.type = type;
+      item.i = i;
+      return item;
+    },
+  };
+}
+
 // Поредицата за едно ниво. next() дава следващия елемент.
+// mode: 'dots' / 'letters' / 'binary' / 'words' или масив от тях (смесено ниво)
 export function makeSequence(mode, seed) {
+  if (Array.isArray(mode)) return makeMix(mode, seed);
   const r = rng(seed);
   let prev = null;
   let i = 0;
@@ -59,6 +141,10 @@ export function makeSequence(mode, seed) {
         let ch;
         do { ch = LETTERS[Math.floor(r() * LETTERS.length)]; } while (prev && ch === prev.ch);
         item = { ch };
+      } else if (mode === 'words') {
+        // половината: какво значи думата; другата половина: коя буква липсва
+        do { item = r() < 0.5 ? termItem(r) : gapItem(r); }
+        while (prev && (item.q || item.word) === (prev.q || prev.word));
       } else {
         // 4-битово число и 5 отговора: верният + четирите числа, които се различават с 1 бит
         let v;
@@ -67,6 +153,7 @@ export function makeSequence(mode, seed) {
         item = { v, bits: v.toString(2).padStart(4, '0'), options };
       }
       item.i = i;
+      item.type = mode;
       prev = item;
       return item;
     },

@@ -7,14 +7,15 @@ import { RelayLink } from './relay.js';
 import { makeSequence, difficulty, itemLife, dotSize } from './control.js';
 
 const KEY = 'duckgame-player';
+const STALE_MS = 4 * 3600 * 1000; // след 4 часа без игра – нов час, ново пате
 
 function loadStore(code) {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { s = null; }
-  if (!s) s = { code, id: uid(), name: '', image: null, paint: null, ready: false };
-  // С нов код (напр. учителят отвори нова стая) детето запазва името и рисунката си,
-  // за да не рисува отначало: влиза направо готово, а може и да промени патето.
-  if (s.code !== code) s.code = code;
+  // Нова стая (друг код) или стари данни от предишен час -> всичко отначало:
+  // ново име и ново пате (на същия лаптоп може вече да играе друго дете).
+  const stale = s && s.savedAt && Date.now() - s.savedAt > STALE_MS;
+  if (!s || s.code !== code || stale) s = { code, id: uid(), name: '', image: null, paint: null, ready: false };
   if (s.ready && !s.image) s.ready = false;
   if (!s.id) s.id = uid();
   return s;
@@ -23,6 +24,7 @@ function loadStore(code) {
 export function startPlayer(code) {
   const store = loadStore(code);
   const save = () => {
+    store.savedAt = Date.now();
     try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {
       try { localStorage.setItem(KEY, JSON.stringify({ ...store, paint: null })); } catch (e2) { /* ignore */ }
     }
@@ -228,7 +230,7 @@ export function startPlayer(code) {
           if (reloadFresh(msg.v)) return;
         }
         if (msg.phase === 'race' && store.ready && (screen === 'wait' || screen === 'result' || (msg.check && screen !== 'race'))) {
-          renderRace(msg.level, !!msg.dots, msg.control || null, !!msg.check);
+          renderRace(msg.level, !!msg.dots, msg.control || null, !!msg.check, msg.mix);
           if (msg.dots && !msg.check) dotsFallback(msg.go ? 200 : 3000);
         } else if (msg.check && screen === 'race' && checkDone) sendRok();
         if (msg.go && screen === 'race') { startDots(); send({ t: 'gok' }); }
@@ -237,7 +239,7 @@ export function startPlayer(code) {
         break;
       case 'go':
         // „race“ се е изгубило – показваме екрана сега
-        if (screen !== 'race' && store.ready && msg.level && (msg.control || msg.dots)) renderRace(msg.level, !!msg.dots, msg.control || null);
+        if (screen !== 'race' && store.ready && msg.level && (msg.control || msg.dots)) renderRace(msg.level, !!msg.dots, msg.control || null, false, msg.mix);
         if (screen !== 'race') break;
         if (checkNote) { setText(checkNote, ''); checkNote.className = 'check-note'; }
         startDots();
@@ -269,7 +271,7 @@ export function startPlayer(code) {
           }
           break;
         }
-        renderRace(msg.level, !!msg.dots, msg.control || null, !!msg.check);
+        renderRace(msg.level, !!msg.dots, msg.control || null, !!msg.check, msg.mix);
         // точката тръгва след обратното броене, дори сигналът „go“ да се изгуби
         if (msg.dots && !msg.check) dotsFallback(7200);
         break;
@@ -379,60 +381,76 @@ export function startPlayer(code) {
   let eventBox = null;
   let eventTimer = null;
   let raceLevel = 1;
-  function renderRace(level, dots = false, control = null, practice = false) {
+  const TASK_TITLE = {
+    dots: ['🔴 Цъкай точката!', 'Всички плуват еднакво – всеки удар по червената точка ускорява патето ти! 🚀'],
+    letters: ['⌨️ Бързи пръсти!', 'Натисни на клавиатурата буквата от екрана – всяка вярна ускорява патето ти! 🚀'],
+    binary: ['🔢 Двоични числа!', 'Колко е двоичното число? Всеки верен отговор ускорява патето ти! 🚀'],
+    words: ['💻 Компютърни думи!', 'Какво значи думата? Коя буква липсва? Всеки верен отговор ускорява патето ти! 🚀'],
+    mix: ['🎯 Ти управляваш!', 'Задачите се сменят – реши всяка бързо! Всяка вярна ускорява патето ти! 🚀'],
+  };
+
+  function renderRace(level, dots = false, control = null, practice = false, mix = null) {
     stopDots();
     stopControl();
     screen = 'race';
     raceLevel = level || raceLevel;
     raceBoost = dots && !control;
     raceCtl = control;
+    raceTypes = control ? (Array.isArray(mix) && mix.length ? mix : control === 'mix' ? ['dots', 'letters'] : [control]) : [];
     ctlSeq = null;
     hits = 0;
     eventBox = el('div', { class: 'event-box' });
     checkNote = el('div', { class: 'check-note' });
-    // червената точка – в контролното ниво с точки и в напредналите нива
     hitBox = dots || control ? el('div', { class: 'hit-count' }, '🎯 0') : null;
-    dotLayer = dots || control === 'dots' ? el('div', { class: 'dot-layer' }) : null;
-    letterBox = null;
-    letterChoices = null;
-    binBox = null;
-    binChoices = null;
-    let title = '📺 Гледай големия екран!';
-    let lead = dots ? 'Цъкай (или докосвай) червената точка 🔴 – всеки удар ускорява патето ти! 🚀' : 'Твоето пате плува! Стискай палци! 🤞';
-    if (control === 'dots') {
-      title = '🔴 Цъкай точката!';
-      lead = 'Всички патета плуват еднакво, но всеки удар по червената точка ускорява твоето! Колкото по-бързо – толкова по-далеч! 🚀';
-    } else if (control === 'letters') {
-      title = '⌨️ Бързи пръсти!';
-      lead = 'Натисни на клавиатурата буквата, която се появи. Всяка вярна ускорява патето ти – веднага идва следващата! 🚀';
-      letterBox = el('div', { class: 'letter-box' }, el('span', { class: 'ch' }, '…'), el('span', { class: 'bar' }));
+    dotLayer = dots || raceTypes.includes('dots') ? el('div', { class: 'dot-layer' }) : null;
+    letterBox = letterChoices = binBox = binChoices = wordBox = wordChoices = null;
+    const parts = [];
+    if (raceTypes.includes('letters')) {
+      letterBox = el('div', { class: 'letter-box task' }, el('span', { class: 'ch' }, '…'), el('span', { class: 'bar' }));
       // на телефон/таблет без клавиатура – бутони с букви
-      if (window.matchMedia && matchMedia('(pointer: coarse)').matches) letterChoices = el('div', { class: 'letter-choices' });
-    } else if (control === 'binary') {
-      title = '🔢 Двоични числа!';
-      lead = 'Колко е това двоично число? Избери верния отговор – всеки верен ускорява патето ти! 🚀';
-      binBox = el('div', { class: 'bin-box' }, el('div', { class: 'bits' }, el('span', { class: 'wait' }, '…')), el('span', { class: 'bar' }));
-      binChoices = el('div', { class: 'bin-choices' });
+      if (window.matchMedia && matchMedia('(pointer: coarse)').matches) letterChoices = el('div', { class: 'letter-choices task' });
+      parts.push(letterBox, letterChoices);
     }
+    if (raceTypes.includes('binary')) {
+      binBox = el('div', { class: 'bin-box task' }, el('div', { class: 'bits' }, el('span', { class: 'wait' }, '…')), el('span', { class: 'bar' }));
+      binChoices = el('div', { class: 'bin-choices task' });
+      parts.push(binBox, binChoices);
+    }
+    if (raceTypes.includes('words')) {
+      wordBox = el('div', { class: 'word-box task' }, el('div', { class: 'ask' }), el('div', { class: 'q' }, '…'), el('span', { class: 'bar' }));
+      wordChoices = el('div', { class: 'word-choices task' });
+      parts.push(wordBox, wordChoices);
+    }
+    let [title, lead] = control ? TASK_TITLE[control] || TASK_TITLE.mix
+      : ['📺 Гледай големия екран!', dots ? 'Цъкай червената точка 🔴 – всеки удар ускорява патето ти! 🚀' : 'Твоето пате плува! Стискай палци! 🤞'];
+    taskArea = el('div', { class: 'task-area' }, ...parts.filter(Boolean));
     show(el('div', { class: 'screen center race-phone' + (control ? ' control' : '') },
-      level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
-      el('h1', {}, title),
+      el('div', { class: 'race-head' },
+        level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
+        el('h1', {}, title)),
       checkNote,
       control ? null : el('div', { class: 'water' }, el('img', { class: 'my-duck swim', src: store.image, alt: '' })),
-      letterBox,
-      letterChoices,
-      binBox,
-      binChoices,
+      taskArea,
       el('p', { class: 'lead' }, lead),
-      hitBox,
-      eventBox,
+      el('div', { class: 'race-foot' }, hitBox, eventBox),
       dotLayer,
     ));
+    activate(null);
     if (practice) startPractice();
   }
 
+  // в смесените нива се вижда само текущата задача
+  function activate(type) {
+    if (!taskArea) return;
+    const show = { letters: [letterBox, letterChoices], binary: [binBox, binChoices], words: [wordBox, wordChoices] };
+    for (const [k, els] of Object.entries(show)) {
+      for (const e of els) if (e) e.hidden = raceTypes.length > 1 ? k !== type : false;
+    }
+    if (type !== 'dots' && ctlDot) { ctlDot.remove(); ctlDot = null; }
+  }
+
   // ---------- Проба преди старта ----------
-  // В нивата с управление детето уцелва една пробна точка / буква / отговор.
+  // В нивата с управление детето решава една пробна задача.
   // Така учителят вижда, че е свързано и може да играе.
   let checkNote = null;
   let checkDone = false;
@@ -440,6 +458,11 @@ export function startPlayer(code) {
     send({ t: 'rok', level: raceLevel, v: VERSION });
   }
 
+  const PRACTICE_TEXT = {
+    dots: '👉 Проба: уцели червената точка, за да покажеш, че си готов!',
+    binary: '👉 Проба: избери колко е това число, за да покажеш, че си готов!',
+    words: '👉 Проба: избери какво значи думата, за да покажеш, че си готов!',
+  };
   function startPractice() {
     checkDone = false;
     if (!raceCtl && !raceBoost) {
@@ -447,30 +470,29 @@ export function startPlayer(code) {
       sendRok();
       return;
     }
+    const type = raceTypes[0] || 'dots';
     let item;
-    let text;
-    if (raceCtl === 'letters') {
+    let text = PRACTICE_TEXT[type];
+    if (type === 'letters') {
       const ch = 'ADFJKLS'[Math.floor(Math.random() * 7)];
-      item = { ch, i: 0 };
+      item = { ch };
       text = `👉 Проба: натисни буквата ${ch}, за да покажеш, че си готов!`;
-    } else if (raceCtl === 'binary') {
+    } else if (type === 'binary') {
       const v = 1 + Math.floor(Math.random() * 15);
-      item = { v, bits: v.toString(2).padStart(4, '0'), options: [v, v ^ 1, v ^ 2, v ^ 4, v ^ 8].sort((a, b) => a - b), i: 0 };
-      text = '👉 Проба: избери колко е това число, за да покажеш, че си готов!';
+      item = { v, bits: v.toString(2).padStart(4, '0'), options: [v, v ^ 1, v ^ 2, v ^ 4, v ^ 8].sort((a, b) => a - b) };
+    } else if (type === 'words') {
+      item = { kind: 'term', q: 'Mouse', a: 'мишка', options: ['клавиатура', 'мишка', 'екран', 'памет', 'принтер'] };
     } else {
-      item = { x: 50, y: 62, i: 0 };
-      text = '👉 Проба: уцели червената точка, за да покажеш, че си готов!';
+      item = { x: 50, y: 62 };
     }
+    item.i = 0;
+    item.type = type;
     setText(checkNote, text);
     checkNote.className = 'check-note on';
     const cur = { item, at: performance.now(), life: 600000, done: false, practice: true };
     ctlCur = cur;
-    if (raceCtl === 'letters') showLetter(cur);
-    else if (raceCtl === 'binary') showBinary(cur);
-    else {
-      showDot(cur, 100);
-      if (ctlDot) ctlDot.classList.add('practice');
-    }
+    showItem(cur, 100);
+    if (type === 'dots' && ctlDot) ctlDot.classList.add('practice');
   }
 
   function practiceDone() {
@@ -481,18 +503,29 @@ export function startPlayer(code) {
     checkNote.className = 'check-note done';
   }
 
+  function clearBoxes() {
+    if (ctlDot) { ctlDot.remove(); ctlDot = null; }
+    if (letterBox) { letterBox.className = 'letter-box task'; setText(letterBox.querySelector('.ch'), '…'); restartBar(letterBox, 0); }
+    if (letterChoices) letterChoices.replaceChildren();
+    if (binBox) {
+      binBox.className = 'bin-box task';
+      binBox.querySelector('.bits').replaceChildren(el('span', { class: 'wait' }, '…'));
+      binChoices.replaceChildren();
+    }
+    if (wordBox) {
+      wordBox.className = 'word-box task';
+      setText(wordBox.querySelector('.ask'), '');
+      setText(wordBox.querySelector('.q'), '…');
+      wordChoices.replaceChildren();
+    }
+  }
+
   // учителят пусна състезанието: махаме пробата
   function endPractice() {
     if (ctlCur && ctlCur.practice) {
       ctlCur.done = true;
       ctlCur = null;
-      if (ctlDot) { ctlDot.remove(); ctlDot = null; }
-      if (letterBox) { letterBox.className = 'letter-box'; setText(letterBox.querySelector('.ch'), '…'); restartBar(letterBox, 0); }
-      if (binBox) {
-        binBox.className = 'bin-box';
-        binBox.querySelector('.bits').replaceChildren(el('span', { class: 'wait' }, '…'));
-        binChoices.replaceChildren();
-      }
+      clearBoxes();
     }
     if (checkNote) {
       setText(checkNote, '🏁 Започваме! Гледай големия екран…');
@@ -500,9 +533,10 @@ export function startPlayer(code) {
     }
   }
 
-  // ---------- Контролни нива: точки / букви / двоични числа ----------
+  // ---------- Контролни нива: точки / букви / двоични числа / думи / смесени ----------
   // Всички деца имат една и съща поредица; уцели ли детето – веднага идва следващото.
   let raceCtl = null;
+  let raceTypes = [];
   let raceBoost = false;
   let ctlDone = true;
   let ctlSeq = null;
@@ -510,10 +544,13 @@ export function startPlayer(code) {
   let ctlCur = null; // { item, at, life, done }
   let ctlTimer = null;
   let ctlDot = null;
+  let taskArea = null;
   let letterBox = null;
   let letterChoices = null;
   let binBox = null;
   let binChoices = null;
+  let wordBox = null;
+  let wordChoices = null;
 
   function stopControl() {
     clearTimeout(ctlTimer);
@@ -524,12 +561,12 @@ export function startPlayer(code) {
 
   function startControl(seed, elapsed, last) {
     if (!raceCtl || ctlSeq) return; // вече тече (или е свършило) за това състезание
-    ctlSeq = makeSequence(raceCtl, seed >>> 0);
+    ctlSeq = makeSequence(raceTypes.length > 1 ? raceTypes : raceTypes[0], seed >>> 0);
     while (ctlSeq.index < last) ctlSeq.next(); // след връщане: без повторение
     ctlT0 = performance.now() - (elapsed || 0);
     ctlDone = false;
     if (checkNote) { setText(checkNote, ''); checkNote.className = 'check-note'; }
-    if (ctlDot) { ctlDot.remove(); ctlDot = null; }
+    if (ctlCur && ctlCur.practice) { ctlCur = null; clearBoxes(); }
     nextItem(0);
   }
 
@@ -539,25 +576,36 @@ export function startPlayer(code) {
     if (navigator.vibrate) navigator.vibrate(25);
   }
 
+  function showItem(cur, size) {
+    const type = cur.item.type;
+    activate(type);
+    if (type === 'dots') showDot(cur, size);
+    else if (type === 'letters') showLetter(cur);
+    else if (type === 'binary') showBinary(cur);
+    else showWord(cur);
+  }
+
+  function boxOf(type) {
+    return { letters: letterBox, binary: binBox, words: wordBox }[type] || null;
+  }
+
   function nextItem(delay) {
     clearTimeout(ctlTimer);
     ctlTimer = setTimeout(() => {
       if (ctlDone || screen !== 'race') return;
       const k = difficulty(performance.now() - ctlT0);
-      const life = itemLife(raceCtl, k);
       const item = ctlSeq.next();
+      const life = itemLife(item.type, k);
       const cur = { item, at: performance.now(), life, done: false };
       ctlCur = cur;
-      if (raceCtl === 'dots') showDot(cur, dotSize(k));
-      else if (raceCtl === 'letters') showLetter(cur);
-      else showBinary(cur);
+      showItem(cur, dotSize(k));
       // не успя навреме – идва следващото
       ctlTimer = setTimeout(() => {
         if (ctlCur !== cur || cur.done) return;
         cur.done = true;
         if (ctlDot) { ctlDot.remove(); ctlDot = null; }
-        if (letterBox) letterBox.className = 'letter-box miss';
-        if (binBox) binBox.className = 'bin-box miss';
+        const box = boxOf(item.type);
+        if (box) box.classList.add('miss');
         nextItem(250);
       }, life);
     }, delay);
@@ -577,9 +625,9 @@ export function startPlayer(code) {
     clearTimeout(ctlTimer);
     if (ok) {
       const q = 1 - Math.min(1, (performance.now() - cur.at) / cur.life);
-      send({ t: 'chit', i: cur.item.i, q: Math.round(q * 1000) / 1000 });
+      send({ t: 'chit', i: cur.item.i, q: Math.round(q * 1000) / 1000, k: cur.item.type });
       countHit();
-      nextItem(raceCtl === 'dots' ? 0 : 150);
+      nextItem(cur.item.type === 'dots' ? 0 : 150);
     } else {
       if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
       nextItem(600);
@@ -623,7 +671,7 @@ export function startPlayer(code) {
   function showLetter(cur) {
     if (!letterBox) return;
     const { ch } = cur.item;
-    letterBox.className = 'letter-box on';
+    letterBox.className = 'letter-box task on';
     setText(letterBox.querySelector('.ch'), ch);
     restartBar(letterBox, cur.life);
     if (letterChoices) {
@@ -640,38 +688,76 @@ export function startPlayer(code) {
   function pressLetter(ok) {
     const cur = ctlCur;
     if (!answer(cur, ok) || !letterBox) return;
-    letterBox.className = 'letter-box ' + (ok ? 'good' : 'bad');
+    letterBox.className = 'letter-box task ' + (ok ? 'good' : 'bad');
   }
 
-  function showBinary(cur) {
-    if (!binBox) return;
-    const { bits, options, v } = cur.item;
-    binBox.className = 'bin-box on';
-    binBox.querySelector('.bits').replaceChildren(...[...bits].map((b, j) =>
-      el('div', { class: 'bit' }, el('small', {}, String(8 >> j)), el('span', {}, b))));
-    restartBar(binBox, cur.life);
-    binChoices.replaceChildren(...options.map((o) => {
-      const b = el('button', { class: 'bin-opt' }, String(o));
+  // бутони с отговори (двоични числа и думи)
+  function optionButtons(cur, box, holder, cls, options, correct) {
+    holder.replaceChildren(...options.map((o) => {
+      const b = el('button', { class: cls }, String(o));
       b.addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        const ok = o === v;
-        if (!answer(cur, ok)) return;
-        b.classList.add(ok ? 'good' : 'bad');
-        binBox.className = 'bin-box ' + (ok ? 'good' : 'bad');
+        pickOption(cur, box, b, o === correct);
       });
       return b;
     }));
   }
 
+  function pickOption(cur, box, btn, ok) {
+    if (!answer(cur, ok)) return;
+    if (btn) btn.classList.add(ok ? 'good' : 'bad');
+    box.classList.remove('on', 'good', 'bad');
+    void box.offsetWidth;
+    box.classList.add(ok ? 'good' : 'bad');
+  }
+
+  function showBinary(cur) {
+    if (!binBox) return;
+    const { bits, options, v } = cur.item;
+    binBox.className = 'bin-box task on';
+    binBox.querySelector('.bits').replaceChildren(...[...bits].map((b, j) =>
+      el('div', { class: 'bit' }, el('small', {}, String(8 >> j)), el('span', {}, b))));
+    restartBar(binBox, cur.life);
+    optionButtons(cur, binBox, binChoices, 'bin-opt', options, v);
+  }
+
+  function showWord(cur) {
+    if (!wordBox) return;
+    const it = cur.item;
+    wordBox.className = 'word-box task on';
+    const q = wordBox.querySelector('.q');
+    if (it.kind === 'term') {
+      setText(wordBox.querySelector('.ask'), 'Какво означава?');
+      q.replaceChildren(el('span', { class: 'term' }, it.q));
+      optionButtons(cur, wordBox, wordChoices, 'word-opt', it.options, it.a);
+    } else {
+      setText(wordBox.querySelector('.ask'), 'Коя буква липсва?');
+      q.replaceChildren(...[...it.word].map((c, j) => (j === it.at
+        ? el('span', { class: 'gap' }, '?')
+        : el('span', { class: c === ' ' ? 'sp' : 'l' }, c === ' ' ? ' ' : c))));
+      optionButtons(cur, wordBox, wordChoices, 'word-opt letter', it.options, it.a);
+    }
+    restartBar(wordBox, cur.life);
+  }
+
   window.addEventListener('keydown', (e) => {
-    if (screen !== 'race' || raceCtl !== 'letters' || !ctlCur || ctlCur.done) return;
+    if (screen !== 'race' || !ctlCur || ctlCur.done) return;
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-    const letterKey = /^Key[A-Z]$/.test(e.code);
-    if (!letterKey && !(e.key && e.key.length === 1)) return;
-    e.preventDefault();
-    // e.code = физическият клавиш: работи и при българска (кирилска) подредба
-    const ch = ctlCur.item.ch;
-    pressLetter(e.code === 'Key' + ch || (e.key || '').toUpperCase() === ch);
+    const it = ctlCur.item;
+    if (it.type === 'letters') {
+      const letterKey = /^Key[A-Z]$/.test(e.code);
+      if (!letterKey && !(e.key && e.key.length === 1)) return;
+      e.preventDefault();
+      // e.code = физическият клавиш: работи и при българска (кирилска) подредба
+      pressLetter(e.code === 'Key' + it.ch || (e.key || '').toUpperCase() === it.ch);
+    } else if (it.type === 'words' && it.kind === 'gap') {
+      // липсващата буква може и да се напише (с българска подредба)
+      const k = (e.key || '').toUpperCase();
+      if (k.length !== 1 || !/[А-ЯЁ]/.test(k)) return;
+      e.preventDefault();
+      const btn = [...wordChoices.children].find((b) => b.textContent === k) || null;
+      pickOption(ctlCur, wordBox, btn, k === it.a);
+    }
   });
 
   // ---------- Червената точка ----------
@@ -765,17 +851,18 @@ export function startPlayer(code) {
     stopControl();
     screen = 'result';
     const title = place === 1 ? 'ПОБЕДИ! 🏆' : `${ordinal(place)} място`;
-    show(el('div', { class: 'screen center' + (place === 1 ? ' winner' : '') },
+    show(el('div', { class: 'screen center result-screen' + (place === 1 ? ' winner' : '') },
       level ? el('div', { class: 'level-badge' }, `Ниво ${level}`) : null,
-      el('div', { class: 'big-emoji' }, medal(place)),
-      el('h1', {}, title),
+      el('h1', {}, `${medal(place)} ${title}`),
       el('img', { class: 'my-duck', src: store.image, alt: '' }),
-      el('p', { class: 'lead' }, place <= 3 ? `Страхотно, ${store.name}!` : `Браво, ${store.name}! Следващия път може да е твоят ред! 🍀`),
-      el('p', { class: 'muted' }, `${ordinal(place)} от ${total} патета`),
+      el('p', { class: 'lead' }, (place <= 3 ? `Страхотно, ${store.name}!` : `Браво, ${store.name}! Следващия път може да е твоят ред! 🍀`)
+        + ` · ${ordinal(place)} от ${total} патета`),
       raceCtl && taps != null ? el('div', { class: 'taps-me' }, raceCtl === 'letters'
         ? `⌨️ ${taps} ${taps === 1 ? 'вярна буква' : 'верни букви'}`
         : raceCtl === 'binary' ? `🔢 ${taps} ${taps === 1 ? 'верен отговор' : 'верни отговора'}`
-          : `🎯 уцели точката ${taps} ${taps === 1 ? 'път' : 'пъти'}`) : null,
+          : raceCtl === 'words' ? `💻 ${taps} ${taps === 1 ? 'верен отговор' : 'верни отговора'}`
+            : raceCtl === 'mix' ? `🎯 ${taps} ${taps === 1 ? 'решена задача' : 'решени задачи'}`
+              : `🎯 уцели точката ${taps} ${taps === 1 ? 'път' : 'пъти'}`) : null,
       gained ? el('div', { class: 'score-box' },
         el('div', { class: 'gain-big' }, `+${gained} точки`),
         el('div', {}, `Общо: ${points} т. · ${ordinal(rank)} в класирането от ${players}`),
@@ -787,10 +874,9 @@ export function startPlayer(code) {
   function renderFinal({ rank, players, points, wins, levels }) {
     screen = 'final';
     const title = rank === 1 ? 'ШАМПИОН! 🏆' : `${ordinal(rank)} място в турнира`;
-    show(el('div', { class: 'screen center' + (rank === 1 ? ' winner' : '') },
+    show(el('div', { class: 'screen center result-screen' + (rank === 1 ? ' winner' : '') },
       el('div', { class: 'level-badge' }, '🏆 Голямо награждаване'),
-      el('div', { class: 'big-emoji' }, medal(rank)),
-      el('h1', {}, title),
+      el('h1', {}, `${medal(rank)} ${title}`),
       store.image ? el('img', { class: 'my-duck bob', src: store.image, alt: '' }) : null,
       el('div', { class: 'score-box' },
         el('div', { class: 'gain-big' }, `${points} точки`),

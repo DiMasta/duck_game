@@ -444,3 +444,116 @@ img.emoji {
 .check-screen .start-row, .check-screen .small-row { justify-content: center; margin: 10px 0; }
 .red-dot.practice:not(.hit) { animation: dot-practice 1.2s ease-in-out infinite; }
 @keyframes dot-practice { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+
+/* ---------- Екранът на детето по време на състезанието: всичко в един екран ---------- */
+.task[hidden] { display: none !important; }
+.race-head { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
+.race-head h1 { margin: 0; }
+.race-head .level-badge { margin: 0; }
+.race-foot { display: flex; align-items: center; justify-content: center; gap: 18px; flex-wrap: wrap; }
+.race-foot .event-box { min-height: 0; font-size: 1.25rem; }
+.race-phone.control {
+  height: 100vh; height: 100dvh; min-height: 0; overflow: hidden;
+  justify-content: flex-start; padding: 10px 12px; gap: 8px;
+}
+.race-phone.control .lead { font-size: 1rem; margin: 0; color: #444; }
+.race-phone.control .check-note { margin: 0; }
+.task-area {
+  flex: 1 1 auto; min-height: 0; width: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+}
+.task-area .letter-box { width: min(60vw, 36vh, 240px); font-size: min(36vw, 24vh, 150px); }
+.task-area .bin-box .bit span { font-size: min(16vw, 12vh, 84px); }
+.task-area .bin-choices { margin: 0; }
+.task-area .bin-opt { height: min(70px, 9vh); min-height: 46px; }
+
+/* Компютърни думи */
+.word-box {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center;
+  border: 6px solid #000; border-radius: 24px; background: #fff; padding: 10px 22px 22px;
+  max-width: 96vw; user-select: none;
+}
+.word-box .ask { font-size: 1.1rem; font-weight: 700; color: #666; min-height: 1.3em; }
+.word-box .q { font-weight: 900; line-height: 1.15; white-space: nowrap; }
+.word-box .q .term { font-size: min(12vw, 11vh, 5rem); color: #1565c0; }
+.word-box .q .l, .word-box .q .gap, .word-box .q .sp { font-size: min(7.5vw, 10vh, 4.2rem); display: inline-block; min-width: 0.5em; text-align: center; }
+.word-box .q .gap { background: #ffe082; border: 3px solid #000; border-radius: 10px; margin: 0 3px; padding: 0 6px; color: #c62828; }
+.word-box .bar { position: absolute; left: 0; bottom: 0; height: 12px; width: 0; background: #ffb300; }
+.word-box.on { background: #fffde7; }
+.word-box.good { background: #c8e6c9; }
+.word-box.bad { background: #ffcdd2; animation: shake 0.3s; }
+.word-box.miss { background: #eeeeee; color: #9e9e9e; }
+.word-box.good .bar, .word-box.bad .bar, .word-box.miss .bar { animation: none !important; width: 0; }
+.word-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 900px; }
+.word-opt {
+  font: inherit; font-size: 1.45rem; font-weight: 800; min-width: 130px; padding: 0 16px;
+  height: min(64px, 9vh); min-height: 46px; border: 3px solid #000; border-radius: 16px;
+  background: #fff; color: #000; touch-action: manipulation; cursor: pointer;
+}
+.word-opt.letter { font-size: 2rem; min-width: 72px; }
+.word-opt:hover { background: #fff8e1; }
+.word-opt.good { background: #66bb6a; color: #fff; }
+.word-opt.bad { background: #ef5350; color: #fff; }
+@media (max-height: 620px) {
+  .race-phone.control .lead { display: none; }
+  .race-phone.control h1 { font-size: 1.3rem; }
+}
+
+/* ---------- Без скролване на екраните на децата ---------- */
+.screen { padding: 16px 16px 20px; gap: 12px; }
+.big-emoji { font-size: min(5rem, 11vh); }
+.my-duck { width: min(60vw, 260px, 30vh); }
+.water { width: min(80vw, 340px, 46vh); }
+.race-phone:not(.control) .event-box { min-height: 2em; }
+.result-screen { gap: 8px; }
+.result-screen h1 { margin: 0.1em 0; }
+.result-screen .my-duck { width: min(50vw, 220px, 24vh); }
+.result-screen .lead, .result-screen .muted { margin: 0; }
+.winner h1 { font-size: min(3rem, 7vh); }
+.draw-screen { padding-bottom: 8px; gap: 6px; }
+.draw-foot { margin-top: 0; }
+@media (min-width: 900px) and (min-aspect-ratio: 4/3) {
+  .duck-circle { --d: min(55vw, calc(100vh - 180px), 560px); }
+}
+@media (max-height: 640px) {
+  .screen { padding-top: 10px; gap: 8px; }
+  .lead { font-size: 1.1rem; }
+  .btn.big { font-size: 1.25rem; padding: 0.5em 1.3em; }
+}
+
+/* ---------- Резултати на проектора: по-едър шрифт ---------- */
+.results { padding: 12px 24px; }
+.results h1 { font-size: clamp(2.2rem, min(5vw, 8vh), 4.4rem); margin: 0.1em 0 0.3em; }
+.results-right h2 { font-size: clamp(1.5rem, min(2.4vw, 4vh), 2.4rem); margin-bottom: 0.3em; }
+.results .standings { font-size: clamp(1.35rem, min(2.1vw, 3.7vh), 2.4rem); }
+.results .standings th { font-size: 0.75em; }
+.results .standings th, .results .standings td { padding: 0.12em 0.35em; }
+.results .standings img { width: 1.7em; height: 1.7em; }
+.results .more { font-size: clamp(1.1rem, 1.6vw, 1.6rem); font-weight: 700; color: #555; margin: 0.4em 0 0; }
+.results-left .step { width: clamp(120px, min(15vw, 26vh), 270px); }
+.results-left .step .pname { font-size: clamp(1.4rem, min(2.6vw, 4.4vh), 2.6rem); }
+.results-left .step .block { font-size: clamp(1.8rem, min(3vw, 5vh), 3rem); }
+.results .ptaps { font-size: clamp(1.3rem, min(2.2vw, 3.8vh), 2.4rem); }
+.results .taps-box h3 { font-size: clamp(1.2rem, min(1.8vw, 3vh), 1.9rem); }
+.results .taps-list li { font-size: clamp(1.15rem, min(1.8vw, 3vh), 2rem); }
+.results .rest { font-size: clamp(1.3rem, min(2vw, 3.4vh), 2.2rem); }
+.results .rest li img { width: 1.6em; height: 1.6em; }
+.results .result-buttons { margin: 14px 0 8px; }
+.results { padding-bottom: 110px; }
+.results > .results-foot {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; padding: 8px 12px 10px;
+  background: rgba(255, 255, 255, 0.94); border-top: 2px solid #eee;
+}
+.results .result-buttons { margin: 0; align-items: center; }
+.results .taps-list { list-style: none; padding-left: 0; }
+.results .taps-list li { display: flex; align-items: baseline; gap: 0.35em; }
+.results .taps-list .tnum { color: #666; min-width: 1.6em; text-align: right; }
+.results .taps-list .tname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.results .taps-list b { float: none; margin-left: 0.3em; }
+.results .taps-list.many { columns: 2; column-gap: 36px; }
+.results .taps-list b { margin-left: 8px; }
+.results-left .step { width: clamp(120px, min(15vw, 24vh), 260px); }
+.results-left .step .pname { font-size: clamp(1.2rem, min(2vw, 3.6vh), 2.4rem); word-break: normal; overflow-wrap: anywhere; }
+.results-left .podium { margin-bottom: 8px; }
+.results .rest { margin: 6px auto 10px; gap: 6px 20px; }
+.results-grid > * { min-width: 0; }

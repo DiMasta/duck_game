@@ -28,13 +28,25 @@ const OBSTACLES = {
 };
 
 // Нивата са два вида:
-//  - „контрол“ (4, 6, 8): всички плуват еднакво, а всеки удар/верен отговор ускорява патето;
+//  - „контрол“ (4, 6, 8, 10): всички плуват еднакво, а всеки удар/верен отговор ускорява патето;
+//  - смесени (11+): изненади + управление, видовете задачи се редуват; управлението решава;
 //  - обикновени: с изненади. „Степента“ (tier) на обикновеното ниво казва кои изненади има.
-export const CONTROL_LEVELS = { 4: 'dots', 6: 'letters', 8: 'binary' };
+export const CONTROL_LEVELS = { 4: 'dots', 6: 'letters', 8: 'binary', 10: 'words' };
+const LAST_CONTROL = 10;
+// след чистите контролни нива: изненади + смесени задачи
+export function mixFor(L) {
+  if (L <= LAST_CONTROL) return null;
+  if (L === 11) return ['dots', 'letters'];
+  if (L === 12) return ['binary', 'words'];
+  return ['dots', 'letters', 'binary', 'words'];
+}
+const MIX_ICON = { dots: '🔴', letters: '⌨️', binary: '🔢', words: '💻' };
+const MIX_NAME = { dots: 'точки', letters: 'букви', binary: 'двоични числа', words: 'компютърни думи' };
 const CONTROL_INFO = {
   dots: ['Цъкай точката!', 'Всички плуват еднакво – всеки удар по червената точка ускорява патето ти. Който е най-бърз – печели!', ['🔴']],
   letters: ['Бързи пръсти', 'Натискай буквите от екрана си – всяка вярна ускорява патето ти. Който е най-бърз – печели!', ['⌨️']],
   binary: ['Двоични числа', 'Колко е 4-битовото двоично число? Всеки верен отговор ускорява патето ти!', ['🔢']],
+  words: ['Компютърни думи', 'Какво значи думата? Коя буква липсва? Всеки верен отговор ускорява патето ти!', ['💻']],
 };
 function tierOf(L) {
   return L - Object.keys(CONTROL_LEVELS).filter((c) => Number(c) < L).length;
@@ -63,7 +75,6 @@ const LEVELS = {
   6: ['Камъни по пътя', 'Жаби, камъни и трошички в езерцето, буря над цялото езеро и голяма вълна', ['🐸', '🪨', '🌊']],
   7: ['Вихрушка', 'Вълшебни размени, вихрушки, дънери и звезди', ['🌪️', '✨', '🪵', '⭐']],
   8: ['Шампионско ниво', 'Всичко наведнъж, раци и двоен обрат пред финала!', ['🦀', '💫']],
-  9: ['Ти управляваш!', 'Цъкай червената точка на екрана си – всеки удар ускорява патето ти!', ['🔴']],
 };
 
 // От тази степен нататък (след като вече са се появили всички изненади) в обикновените
@@ -73,14 +84,22 @@ export const DOTS_LEVEL = 9;
 // Колко трудно и дълго е всяко ниво
 export function levelInfo(level) {
   const L = Math.max(1, level | 0);
-  const control = CONTROL_LEVELS[L] || null;
-  const T = control ? Math.max(1, tierOf(L) - 1) : tierOf(L); // за вълните на контролните нива
-  const [title, desc, newIcons] = control ? CONTROL_INFO[control]
+  const mix = mixFor(L);
+  const pure = CONTROL_LEVELS[L] || null;
+  const control = pure || (mix ? 'mix' : null);
+  const T = pure ? Math.max(1, tierOf(L) - 1) : tierOf(L); // за вълните на контролните нива
+  let [title, desc, newIcons] = pure ? CONTROL_INFO[pure]
     : LEVELS[T] || ['Шампионско ниво', 'Най-дългото и най-трудното трасе досега!', []];
+  if (mix) {
+    desc = `${desc}. Управляваш и ти: ${mix.map((m) => MIX_NAME[m]).join(', ')} – редуват се!`;
+    newIcons = [...newIcons, ...mix.map((m) => MIX_ICON[m])];
+  }
   return {
     level: L,
     tier: T,
     control,
+    hybrid: !!mix,
+    mix,
     title,
     desc,
     newIcons,
@@ -89,14 +108,14 @@ export function levelInfo(level) {
     eventGap: Math.max(2.2, 6.5 - 1.05 * (T - 1)),
     waveK: Math.min(1 + 0.2 * (T - 1), 2.2),
     waveSpeed: Math.min(1 + 0.12 * (T - 1), 1.8),
-    obstacles: control ? 0 : Math.max(0, Math.min(T - 5, 5)), // препятствия във всеки ред
+    obstacles: pure ? 0 : Math.max(0, Math.min(T - 5, 5)), // препятствия във всеки ред
   };
 }
 
 // Контролно ниво: всички плуват с еднаква скорост (без цъкане финалът е след ~90 сек),
 // а всеки удар бутва патето напред (q = 0 бавно … 1 мигновено)
 const CONTROL_BASE = 1 / 90;
-const CONTROL_STEP = { dots: 1 / 45, letters: 1 / 40, binary: 1 / 22 };
+const CONTROL_STEP = { dots: 1 / 45, letters: 1 / 40, binary: 1 / 22, words: 1 / 22 };
 
 const DROUGHT_LEN = 6.2; // секунди: пресъхване, суша, дъжд, пълнене
 const THUNDER_LEN = 3.8; // секунди: гръмотевична буря над един ред
@@ -108,7 +127,9 @@ export class Race {
     if (SPEED !== 1) window.__race = this; // само за тестове
     this.level = this.info.tier; // степента решава кои изненади има
     this.realLevel = this.info.level; // номерът, който виждат децата
-    this.control = this.info.control; // 'dots' / 'letters' / null
+    this.control = this.info.control; // 'dots' / 'letters' / 'binary' / 'words' / 'mix' / null
+    this.hybrid = this.info.hybrid; // изненади + управление
+    this.mix = this.info.mix;
     this.hint = '';
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -346,9 +367,19 @@ export class Race {
       }
       const prev = d.pos;
       if (this.control) {
-        // контролно ниво: еднаква скорост за всички + бутване при всеки удар
-        d.ctl = (d.ctl || 0) + CONTROL_BASE * dt;
-        if (d.ctl > d.pos) d.pos = Math.min(d.ctl, 1, d.pos + Math.max((d.ctl - d.pos) * dt * 9, CONTROL_BASE * dt));
+        // контролно ниво: еднаква скорост за всички + бутване при всеки удар.
+        // В смесените нива изненадите само забавят/забързват общата скорост и леко
+        // бутат – ударите на детето не се губят, затова пак печели този, който играе.
+        let baseF = 1, push = 0, hold = false;
+        if (this.hybrid) {
+          baseF = clamp(f, 0, 2);
+          push = extraV * 0.4;
+          hold = f === 0; // заспало / спряно: стои, но ударите се трупат
+        }
+        d.ctl = clamp((d.ctl || 0) + CONTROL_BASE * dt * baseF + push * dt, 0, 1);
+        const diff = d.ctl - d.pos;
+        if (diff > 0 && !hold) d.pos = Math.min(d.ctl, 1, d.pos + Math.max(diff * dt * 9, CONTROL_BASE * dt));
+        else if (diff < 0) d.pos = Math.max(0, d.pos + diff * Math.min(1, dt * 6));
       } else if (!frozen) {
         const lag = leaderPos - d.pos;
         const rb = 1 + Math.min(lag * 1.6, 0.9); // изоставащите леко наваксват
@@ -375,7 +406,7 @@ export class Race {
       if (d.pos >= 1 && !d.finished) this.finish(d);
     }
 
-    if (!this.control) this.maybeEvent();
+    if (!this.control || this.hybrid) this.maybeEvent();
 
     if (this.firstFinishAt != null && this.endAt == null) {
       const allDone = this.ducks.every((d) => d.finished);
@@ -406,16 +437,17 @@ export class Race {
   }
 
   // Контролно ниво: детето уцели точката / буквата. q: 1 = веднага, 0 = в последния момент
-  controlHit(id, q) {
+  controlHit(id, q, type) {
     if (this.state !== 'race' || !this.control) return false;
     const d = this.ducks.find((x) => x.id === id);
     if (!d || d.finished) return false;
-    const step = CONTROL_STEP[this.control] * (0.55 + 0.45 * clamp(q, 0, 1));
+    const kind = this.mix ? (this.mix.includes(type) ? type : this.mix[0]) : this.control;
+    const step = CONTROL_STEP[kind] * (0.55 + 0.45 * clamp(q, 0, 1));
     d.ctl = Math.min(1, (d.ctl || d.pos) + step);
     d.taps = (d.taps || 0) + 1;
     const { x, y } = this.duckXY(d);
     for (let i = 0; i < 8; i++) {
-      this.particles.push({ x: x - this.duckS * 0.4, y: y + rand(-this.duckS * 0.2, this.duckS * 0.25), vx: rand(-240, -80), vy: rand(-140, 40), life: rand(0.3, 0.6), r: rand(2, 4.5), c: pick(this.control === 'dots' ? ['#e53935', '#ff7043', '#ffd54f'] : ['#1e88e5', '#4fc3f7', '#ffffff']) });
+      this.particles.push({ x: x - this.duckS * 0.4, y: y + rand(-this.duckS * 0.2, this.duckS * 0.25), vx: rand(-240, -80), vy: rand(-140, 40), life: rand(0.3, 0.6), r: rand(2, 4.5), c: pick(kind === 'dots' ? ['#e53935', '#ff7043', '#ffd54f'] : ['#1e88e5', '#4fc3f7', '#ffffff']) });
     }
     return true;
   }
@@ -537,15 +569,15 @@ export class Race {
     if (!s.length) return;
     const leader = s[0];
 
-    // Последен обрат точно преди финала
-    if (this.level >= 8 && this.finalDone && !this.final2Done && leader.pos >= 0.95) {
+    // Последен обрат точно преди финала (не и в смесените нива – там решава управлението)
+    if (!this.hybrid && this.level >= 8 && this.finalDone && !this.final2Done && leader.pos >= 0.95) {
       this.final2Done = true;
       if (this.n >= 2 && Math.random() < 0.6) {
         this.finalTwist(s, true);
         return;
       }
     }
-    if (!this.finalDone && leader.pos >= 0.86) {
+    if (!this.hybrid && !this.finalDone && leader.pos >= 0.86) {
       this.finalDone = true;
       const favLeads = this.fav && s[0] === this.fav;
       const chance = this.fav ? (favLeads ? 0.4 : 0.85) : (this.level === 1 ? 0.5 : 0.75);
@@ -583,7 +615,9 @@ export class Race {
       ['twister', s.length >= 3 ? 1 : 0],
     ];
     // новото за това ниво идва по-често, за да се види
-    const options = all.filter(([k, w]) => w > 0 && EVENT_LEVEL[k] <= this.level)
+    // в смесените нива: без размени на местата и без обща буря (те не зависят от децата)
+    const options = all.filter(([k, w]) => w > 0 && EVENT_LEVEL[k] <= this.level
+      && !(this.hybrid && ['swap', 'twister', 'storm'].includes(k)))
       .map(([k, w]) => [k, EVENT_LEVEL[k] === this.level && this.level > 1 ? w * 1.8 : w]);
     if (!options.length) return;
     let total = options.reduce((a, o) => a + o[1], 0);

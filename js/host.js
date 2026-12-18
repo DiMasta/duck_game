@@ -23,6 +23,8 @@ const BOT_NAMES = ['Жълтурко', 'Пачи', 'Квак', 'Перушинк
 export function startHost() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(HOST_KEY) || 'null'); } catch (e) { saved = null; }
+  // Стаята е от предишен час (няколко часа без игра) -> нова стая с нов код и без играчи
+  if (saved && saved.savedAt && Date.now() - saved.savedAt > 4 * 3600 * 1000) saved = null;
   let code = saved?.code || makeCode();
   let restoredCode = !!saved?.code;
   const players = new Map(); // id -> { id, name, image, ready, bot, conn, online }
@@ -41,7 +43,8 @@ export function startHost() {
   let race = null;
   let raceGo = false;
   let raceDots = false; // в това ниво децата имат червената точка
-  let raceControl = null; // контролно ниво: 'dots' / 'letters' // състезанието е тръгнало (след обратното броене)
+  let raceControl = null; // контролно ниво: 'dots' / 'letters' / 'binary' / 'words' / 'mix'
+  let raceMix = null; // смесено ниво: кои задачи се редуват
   let lastMsgs = new Map(); // id -> последното съобщение с резултат (за повторно свързване)
   let ui = {};
   // Турнир: текущо ниво, изиграни нива и точки
@@ -49,13 +52,14 @@ export function startHost() {
 
   function save() {
     const data = {
+      savedAt: Date.now(),
       code,
       players: [...players.values()].map(({ id, name, image, ready, bot }) => ({ id, name, image, ready, bot })),
       tour,
     };
     try { localStorage.setItem(HOST_KEY, JSON.stringify(data)); } catch (e) {
       // ако паметта е пълна, пазим поне имената
-      try { localStorage.setItem(HOST_KEY, JSON.stringify({ code, players: [], tour })); } catch (e2) { /* ignore */ }
+      try { localStorage.setItem(HOST_KEY, JSON.stringify({ savedAt: Date.now(), code, players: [], tour })); } catch (e2) { /* ignore */ }
     }
   }
 
@@ -178,7 +182,7 @@ export function startHost() {
       save();
       if (msg.v && VERSION && msg.v > VERSION) showUpdateBanner();
       const racing = phase === 'race' || phase === 'check';
-      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: racing && raceDots, control: racing ? raceControl : null,
+      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: racing && raceDots, control: racing ? raceControl : null, mix: racing ? raceMix : null,
         level: phase === 'check' ? check.level : tour.level, check: phase === 'check',
         seed: ctlSeed, elapsed: ctlStart ? performance.now() - ctlStart : null, last: ctlState.get(id)?.i || 0 });
       renderPlayers();
@@ -212,7 +216,7 @@ export function startHost() {
         renderPlayers();
       }
     } else if (msg.t === 'chit') {
-      if (phase === 'race') controlHit(p.id, msg.i, msg.q);
+      if (phase === 'race') controlHit(p.id, msg.i, msg.q, msg.k);
     } else if (msg.t === 'boost') {
       // детето уцели червената точка
       if (race && phase === 'race' && race.boost(p.id)) send(p, { t: 'boosted' });
@@ -414,16 +418,18 @@ export function startHost() {
     const info = levelInfo(level);
     lastMsgs.clear();
     stopControl();
-    raceControl = info.control; // 'dots' / 'letters' / 'binary' / null
+    raceControl = info.control; // 'dots' / 'letters' / 'binary' / 'words' / 'mix' / null
+    raceMix = info.mix || null;
     raceDots = !raceControl && info.tier >= DOTS_LEVEL;
     phase = 'check';
     document.body.classList.remove('racing');
     check = { level, ok: new Set(), started: Date.now(), kicked: new Map(), autoAt: 0, tap: !!(raceControl || raceDots) };
-    broadcast({ t: 'race', level, dots: raceDots, control: raceControl, check: true });
+    broadcast({ t: 'race', level, dots: raceDots, control: raceControl, mix: raceMix, check: true });
     ui.checkList = el('div', { class: 'check-grid' });
     ui.checkCount = el('div', { class: 'check-count' });
     ui.checkGo = el('button', { class: 'btn big primary', onclick: () => beginRace() }, '▶ Старт');
-    const what = { dots: 'да уцели пробната червена точка', letters: 'да натисне пробната буква', binary: 'да избере верния отговор на пробното число' }[raceControl]
+    const what = { dots: 'да уцели пробната червена точка', letters: 'да натисне пробната буква', binary: 'да избере верния отговор на пробното число',
+      words: 'да избере верния отговор на пробната дума', mix: 'да реши пробната задача' }[raceControl]
       || (raceDots ? 'да уцели пробната червена точка' : null);
     show(el('div', { class: 'host check-screen' },
       el('h1', {}, `🔍 Проверка преди ниво ${level}: „${info.title}“`),
@@ -503,7 +509,7 @@ export function startHost() {
         setTimeout(() => { try { c && c.close(); } catch (e) { /* ignore */ } }, 500);
         continue;
       }
-      send(p, { t: 'race', level: check.level, dots: raceDots, control: raceControl, check: true });
+      send(p, { t: 'race', level: check.level, dots: raceDots, control: raceControl, mix: raceMix, check: true });
     }
   }
 
@@ -517,7 +523,7 @@ export function startHost() {
     phase = 'race';
     document.body.classList.add('racing');
     // край на проверката: децата махат пробата и гледат големия екран
-    broadcast({ t: 'race', level, dots: raceDots, control: raceControl, check: false });
+    broadcast({ t: 'race', level, dots: raceDots, control: raceControl, mix: raceMix, check: false });
     const canvas = el('canvas', { class: 'race-canvas' });
     const stopBtn = el('button', { class: 'btn small race-stop', onclick: () => {
       if (!confirm('Да спра ли състезанието?')) return;
@@ -536,7 +542,7 @@ export function startHost() {
         raceGo = true;
         if (raceControl) {
           ctlSeed = Math.floor(Math.random() * 2 ** 31);
-          runControl(raceControl, racers);
+          runControl(raceMix || [raceControl], racers);
         }
         broadcast(goMsg()); // децата вече могат да цъкат
         // докато детето не потвърди „go“, му го пращаме пак (ако съобщението се е изгубило)
@@ -567,12 +573,14 @@ export function startHost() {
     dots: '🔴 Цъкайте червената точка – всеки удар ускорява патето!',
     letters: '⌨️ Натискайте буквите от екрана си!',
     binary: '🔢 Колко е двоичното число? Избирайте верния отговор!',
+    words: '💻 Какво значи думата? Коя буква липсва?',
+    mix: '🎯 Решавайте задачите на екрана си – всяка вярна ускорява патето!',
   };
 
   let goPending = new Set();
   let goTimer = null;
   function goMsg(id) {
-    return { t: 'go', seed: ctlSeed, control: raceControl, dots: raceDots, level: tour.level,
+    return { t: 'go', seed: ctlSeed, control: raceControl, mix: raceMix, dots: raceDots, level: tour.level,
       elapsed: ctlStart ? performance.now() - ctlStart : 0, last: (id && ctlState.get(id)?.i) || 0 };
   }
 
@@ -583,24 +591,26 @@ export function startHost() {
     botTimers = [];
     ctlStart = 0;
     raceControl = null;
+    raceMix = null;
   }
 
   function runControl(mode, racers) {
     ctlStart = performance.now();
     ctlState = new Map();
-    race.hint = CONTROL_HINT[mode];
+    race.hint = CONTROL_HINT[mode.length > 1 ? 'mix' : mode[0]];
     // тестовите патета също „отговарят“ – с различна бързина и понякога грешат
     for (const p of racers.filter((x) => x.bot)) {
       let i = 0;
       const skill = rnd(0.35, 0.9);
       const step = () => {
         if (!race || !ctlStart) return;
-        const life = itemLife(mode, difficulty(performance.now() - ctlStart));
+        const type = mode[Math.floor(Math.random() * mode.length)];
+        const life = itemLife(type, difficulty(performance.now() - ctlStart));
         const rt = life * rnd(0.25, 0.95) * (1.3 - skill * 0.6);
         const ok = rt < life && Math.random() < lerp(0.55, 0.92, skill);
         botTimers.push(setTimeout(() => {
           i++;
-          if (ok) controlHit(p.id, i, 1 - rt / life);
+          if (ok) controlHit(p.id, i, 1 - rt / life, type);
           step();
         }, Math.min(rt, life) + (ok ? 0 : 400)));
       };
@@ -609,7 +619,7 @@ export function startHost() {
   }
 
   // дете уцели (i = номер в поредицата, q = колко бързо: 1 веднага … 0 в последния момент)
-  function controlHit(id, i, q) {
+  function controlHit(id, i, q, k) {
     if (!race || !raceControl || !ctlStart) return;
     i = Number(i) || 0;
     const st = ctlState.get(id) || { i: 0, at: 0 };
@@ -618,7 +628,7 @@ export function startHost() {
     st.i = i;
     st.at = now;
     ctlState.set(id, st);
-    race.controlHit(id, Math.min(1, Math.max(0, Number(q) || 0)));
+    race.controlHit(id, Math.min(1, Math.max(0, Number(q) || 0)), typeof k === 'string' ? k : null);
   }
 
   // Тайно „редуване“: за всяко ниво избира кой е наред за победа – някой с по-малко
@@ -731,11 +741,11 @@ export function startHost() {
         ctlMode ? el('div', { class: 'ptaps' }, `🎯 ${r.taps}`) : null,
       )));
     // контролно ниво: колко пъти е уцелило всяко дете
-    const TAPS_LABEL = { dots: 'уцелени точки', letters: 'верни букви', binary: 'верни отговора' };
+    const TAPS_LABEL = { dots: 'уцелени точки', letters: 'верни букви', binary: 'верни отговора', words: 'верни отговора', mix: 'решени задачи' };
     const tapsBox = ctlMode ? el('div', { class: 'taps-box' },
       el('h3', {}, `🎯 Колко пъти уцелиха (${TAPS_LABEL[ctlMode]})`),
-      el('ol', { class: 'taps-list' }, ranking.map((r) => el('li', {},
-        el('span', { class: 'tname' }, r.name), el('b', {}, String(r.taps)))))) : null;
+      el('ol', { class: 'taps-list' + (ranking.length > 8 ? ' many' : '') }, ranking.map((r, i) => el('li', {},
+        el('span', { class: 'tnum' }, `${i + 1}.`), el('span', { class: 'tname' }, r.name), el('b', {}, String(r.taps)))))) : null;
     const confetti = el('canvas', { class: 'confetti' });
 
     show(el('div', { class: 'results' }, confetti,
@@ -747,17 +757,18 @@ export function startHost() {
             el('li', {}, el('img', { src: r.image, alt: '' }), r.name))) : null),
         el('div', { class: 'results-right' },
           el('h2', {}, `📊 Класиране след ${tour.rounds.length} ${tour.rounds.length === 1 ? 'ниво' : 'нива'}`),
-          standingsTable(list, gained, 10),
-          list.length > 10 ? el('p', { class: 'muted' }, `… и още ${list.length - 10}`) : null),
+          standingsTable(list, gained, 8),
+          list.length > 8 ? el('p', { class: 'more' }, `… и още ${list.length - 8}`) : null),
       ),
-      el('div', { class: 'result-buttons' },
-        el('button', { class: 'btn big primary', onclick: startRace },
-          `▶ Ниво ${tour.level}: „${nextInfo.title}“`, el('small', {}, 'по-трудно и по-дълго')),
-        el('button', { class: 'btn big', onclick: showFinal }, '🏆 Край и награждаване'),
-      ),
-      el('div', { class: 'small-row center-row' },
-        el('button', { class: 'btn small', onclick: () => { broadcast({ t: 'lobby' }); renderLobby(); } },
-          '↩ Към лобито (нови играчи / нови рисунки)'),
+      // бутоните са винаги видими долу, дори при много деца
+      el('div', { class: 'results-foot' },
+        el('div', { class: 'result-buttons' },
+          el('button', { class: 'btn big primary', onclick: startRace },
+            `▶ Ниво ${tour.level}: „${nextInfo.title}“`, el('small', {}, 'по-трудно и по-дълго')),
+          el('button', { class: 'btn big', onclick: showFinal }, '🏆 Край и награждаване'),
+          el('button', { class: 'btn small', onclick: () => { broadcast({ t: 'lobby' }); renderLobby(); } },
+            '↩ Към лобито'),
+        ),
       ),
     ));
     runConfetti(confetti);
