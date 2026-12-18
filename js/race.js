@@ -27,7 +27,19 @@ const OBSTACLES = {
   crab: { icon: '🦀', minLevel: 8, good: false, text: '🦀 Рак те щипна и дръпна назад!' },
 };
 
-// От кое ниво се появява всяка изненада. Всяко ниво добавя нещо ново.
+// Нивата са два вида:
+//  - „контрол“: патето плува САМО когато детето уцели точката / натисне буквата;
+//  - обикновени: с изненади. „Степента“ (tier) на обикновеното ниво казва кои изненади има.
+export const CONTROL_LEVELS = { 2: 'dots', 4: 'letters' };
+const CONTROL_INFO = {
+  dots: ['Цъкай точката!', 'Патето плува САМО когато уцелиш червената точка. Който е най-бърз – печели!', ['🔴']],
+  letters: ['Бързи пръсти', 'Натисни буквата от екрана си – само така патето плува! Който е най-бърз – печели!', ['⌨️']],
+};
+function tierOf(L) {
+  return L - Object.keys(CONTROL_LEVELS).filter((c) => Number(c) < L).length;
+}
+
+// От коя степен (обикновено ниво) се появява всяка изненада. Всяка степен добавя нещо ново.
 const EVENT_LEVEL = {
   sleep: 1,
   fish: 2, mega: 2,
@@ -39,7 +51,8 @@ const EVENT_LEVEL = {
   swap: 7, twister: 7,
 };
 
-// Описание на нивата: заглавие, описание и иконки на новото
+// Описание на обикновените нива по степен: заглавие, описание и иконки на новото
+// (ниво 1 = степен 1, ниво 3 = степен 2, ниво 5 = степен 3 …)
 const LEVELS = {
   1: ['Загрявка', 'Спокойна вода… но патенцата понякога заспиват', ['😴']],
   2: ['Рибки', 'Внимавай! Рибки дърпат назад… и МЕГА ОБРАТ – някое от последните излита напред!', ['🐟', '⚡']],
@@ -52,27 +65,35 @@ const LEVELS = {
   9: ['Ти управляваш!', 'Цъкай червената точка на екрана си – всеки удар ускорява патето ти!', ['🔴']],
 };
 
-// От това ниво нататък децата управляват: червена точка на екрана им ускорява патето
-// (след като вече са се появили всички изненади и препятствия)
+// От тази степен нататък (след като вече са се появили всички изненади) в обикновените
+// нива децата имат и червена точка за ускорение
 export const DOTS_LEVEL = 9;
 
 // Колко трудно и дълго е всяко ниво
 export function levelInfo(level) {
   const L = Math.max(1, level | 0);
-  const [title, desc, newIcons] = LEVELS[L] || ['Шампионско ниво', 'Най-дългото и най-трудното трасе досега!', []];
+  const control = CONTROL_LEVELS[L] || null;
+  const T = control ? Math.max(1, tierOf(L) - 1) : tierOf(L); // за вълните на контролните нива
+  const [title, desc, newIcons] = control ? CONTROL_INFO[control]
+    : LEVELS[T] || ['Шампионско ниво', 'Най-дългото и най-трудното трасе досега!', []];
   return {
     level: L,
+    tier: T,
+    control,
     title,
     desc,
     newIcons,
-    duration: Math.min(27 * (1 + 0.3 * (L - 1)), 85), // секунди при нормална скорост
+    duration: Math.min(27 * (1 + 0.3 * (T - 1)), 85), // секунди при нормална скорост
     // средно време между изненадите: рядко в началото, по-често после
-    eventGap: Math.max(2.2, 6.5 - 1.05 * (L - 1)),
-    waveK: Math.min(1 + 0.2 * (L - 1), 2.2),
-    waveSpeed: Math.min(1 + 0.12 * (L - 1), 1.8),
-    obstacles: Math.max(0, Math.min(L - 5, 5)), // препятствия във всеки ред
+    eventGap: Math.max(2.2, 6.5 - 1.05 * (T - 1)),
+    waveK: Math.min(1 + 0.2 * (T - 1), 2.2),
+    waveSpeed: Math.min(1 + 0.12 * (T - 1), 1.8),
+    obstacles: control ? 0 : Math.max(0, Math.min(T - 5, 5)), // препятствия във всеки ред
   };
 }
+
+// Контролно ниво: колко напред мести един удар (q = 0 бавно … 1 мигновено)
+const CONTROL_HITS = 20; // толкова бързи удара стигат до финала
 
 const DROUGHT_LEN = 6.2; // секунди: пресъхване, суша, дъжд, пълнене
 const THUNDER_LEN = 3.8; // секунди: гръмотевична буря над един ред
@@ -82,7 +103,10 @@ export class Race {
     this.info = levelInfo(opts.level || 1);
     preloadEmoji();
     if (SPEED !== 1) window.__race = this; // само за тестове
-    this.level = this.info.level;
+    this.level = this.info.tier; // степента решава кои изненади има
+    this.realLevel = this.info.level; // номерът, който виждат децата
+    this.control = this.info.control; // 'dots' / 'letters' / null
+    this.hint = '';
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.cb = cb;
@@ -102,7 +126,7 @@ export class Race {
       };
     });
     this.n = this.ducks.length;
-    this.fav = this.ducks.find((d) => d.luck >= 1) || null;
+    this.fav = this.control ? null : this.ducks.find((d) => d.luck >= 1) || null;
     this.base = 1 / this.info.duration;
     this.t = 0;
     this.wt = 0; // "време" на вълните (по-бързо на по-високите нива)
@@ -119,7 +143,7 @@ export class Race {
     this.swapUsed = false;
     this.megaUsed = false;
     // мега обрат: в около 2 от 3 състезания (от ниво 2), някъде по средата на трасето
-    this.megaPlan = this.level >= EVENT_LEVEL.mega && Math.random() < 0.65 ? rand(0.32, 0.66) : null;
+    this.megaPlan = !this.control && this.level >= EVENT_LEVEL.mega && Math.random() < 0.65 ? rand(0.32, 0.66) : null;
     this.finalDone = false;
     this.final2Done = false;
     this.firstFinishAt = null;
@@ -137,7 +161,7 @@ export class Race {
   makeObstacles(luck = 0) {
     const count = this.info.obstacles;
     if (!count) return [];
-    const types = Object.keys(OBSTACLES).filter((k) => OBSTACLES[k].minLevel <= this.info.level);
+    const types = Object.keys(OBSTACLES).filter((k) => OBSTACLES[k].minLevel <= this.info.tier);
     const bad = types.filter((k) => !OBSTACLES[k].good);
     const good = types.filter((k) => OBSTACLES[k].good);
     const list = [];
@@ -318,7 +342,10 @@ export class Race {
         }
       }
       const prev = d.pos;
-      if (!frozen) {
+      if (this.control) {
+        // контролно ниво: само ударите на детето местят патето (точно до спечеленото място)
+        if (d.ctl > d.pos) d.pos = Math.min(d.ctl, d.pos + Math.max((d.ctl - d.pos) * dt * 9, dt * 0.02));
+      } else if (!frozen) {
         const lag = leaderPos - d.pos;
         const rb = 1 + Math.min(lag * 1.6, 0.9); // изоставащите леко наваксват
         let v = this.base * d.mult * rb * f * this.steer(d, leaderPos) + extraV;
@@ -344,7 +371,12 @@ export class Race {
       if (d.pos >= 1 && !d.finished) this.finish(d);
     }
 
-    this.maybeEvent();
+    if (this.control) {
+      // ако никой не стигне финала (напр. всички спрат да цъкат) – край след 2 минути
+      if (this.firstFinishAt == null && this.t - this.raceStart > 120) this.firstFinishAt = this.t - 9;
+    } else {
+      this.maybeEvent();
+    }
 
     if (this.firstFinishAt != null && this.endAt == null) {
       const allDone = this.ducks.every((d) => d.finished);
@@ -374,9 +406,24 @@ export class Race {
     sfx.mega();
   }
 
+  // Контролно ниво: детето уцели точката / буквата. q: 1 = веднага, 0 = в последния момент
+  controlHit(id, q) {
+    if (this.state !== 'race' || !this.control) return false;
+    const d = this.ducks.find((x) => x.id === id);
+    if (!d || d.finished) return false;
+    const step = (1 / CONTROL_HITS) * (0.55 + 0.45 * clamp(q, 0, 1));
+    d.ctl = Math.min(1, (d.ctl || d.pos) + step);
+    d.taps = (d.taps || 0) + 1;
+    const { x, y } = this.duckXY(d);
+    for (let i = 0; i < 8; i++) {
+      this.particles.push({ x: x - this.duckS * 0.4, y: y + rand(-this.duckS * 0.2, this.duckS * 0.25), vx: rand(-240, -80), vy: rand(-140, 40), life: rand(0.3, 0.6), r: rand(2, 4.5), c: pick(this.control === 'dots' ? ['#e53935', '#ff7043', '#ffd54f'] : ['#1e88e5', '#4fc3f7', '#ffffff']) });
+    }
+    return true;
+  }
+
   // Детето уцели червената точка на телефона си: кратко ускорение
   boost(id) {
-    if (this.state !== 'race' || this.level < DOTS_LEVEL) return false;
+    if (this.state !== 'race' || this.control || this.level < DOTS_LEVEL) return false;
     const d = this.ducks.find((x) => x.id === id);
     if (!d || d.finished) return false;
     if (this.t - (d.lastTap || -9) < 0.3) return false; // не по-често от 3 пъти в секунда
@@ -1334,6 +1381,8 @@ export class Race {
       big = true;
     } else if (this.state === 'countdown') {
       text = 'Готови… ';
+    } else if (this.state === 'race' && this.hint) {
+      text = this.hint;
     } else if (this.state === 'race') {
       const l = this.sorted()[0];
       text = l ? `👑 Води: ${l.name}` : '';
@@ -1345,7 +1394,7 @@ export class Race {
     ctx.font = `bold ${Math.min(hdr * 0.3, 24)}px ${emoji}`;
     drawText(ctx, '🦆 Патешко', 12, hdr * 0.3);
     ctx.font = `900 ${Math.min(hdr * 0.42, 34)}px ${emoji}`;
-    ctx.fillText(`Ниво ${this.level}`, 12, hdr * 0.7);
+    ctx.fillText(`Ниво ${this.realLevel}`, 12, hdr * 0.7);
 
     if (text) {
       let fs = hdr * (big ? 0.56 : 0.44);
@@ -1417,7 +1466,7 @@ export class Race {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#000';
     ctx.font = `900 ${size}px system-ui, sans-serif`;
-    ctx.fillText(`НИВО ${this.level}`, cx, cy - size * 0.55);
+    ctx.fillText(`НИВО ${this.realLevel}`, cx, cy - size * 0.55);
     const fs1 = size * 0.38;
     ctx.font = `800 ${fs1}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
     ctx.fillText(this.info.title, cx, cy + size * 0.2);
@@ -1430,7 +1479,7 @@ export class Race {
     ctx.fillText(this.info.desc, cx, cy + size * 0.62);
     if (this.info.newIcons.length) {
       ctx.font = `800 ${size * 0.28}px system-ui, sans-serif`;
-      drawText(ctx, (this.level > 1 ? 'Ново: ' : '') + this.info.newIcons.join(' '), cx, cy + size * 1.0);
+      drawText(ctx, (this.realLevel > 1 ? 'Ново: ' : '') + this.info.newIcons.join(' '), cx, cy + size * 1.0);
     }
     ctx.restore();
   }

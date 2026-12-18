@@ -17,6 +17,8 @@ export function pointsFor(place, level) {
 
 const freshTour = () => ({ level: 1, rounds: [], scores: {} });
 
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+
 const BOT_NAMES = ['Жълтурко', 'Пачи', 'Квак', 'Перушинка', 'Бързолет', 'Плавчо', 'Капитан Пате', 'Мими', 'Звездичка', 'Гъгъш'];
 
 export function startHost() {
@@ -39,7 +41,8 @@ export function startHost() {
   let relayOk = false;
   let race = null;
   let raceGo = false;
-  let raceDots = false; // в това ниво децата имат червената точка // състезанието е тръгнало (след обратното броене)
+  let raceDots = false; // в това ниво децата имат червената точка
+  let raceControl = null; // контролно ниво: 'dots' / 'letters' // състезанието е тръгнало (след обратното броене)
   let lastMsgs = new Map(); // id -> последното съобщение с резултат (за повторно свързване)
   let ui = {};
   // Турнир: текущо ниво, изиграни нива и точки
@@ -174,7 +177,7 @@ export function startHost() {
       save();
       renderPlayers();
       if (msg.v && VERSION && msg.v > VERSION) showUpdateBanner();
-      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: raceDots, level: tour.level });
+      send(p, { t: 'welcome', v: VERSION, ready: p.ready, phase: phase === 'lobby' ? 'lobby' : 'race', go: phase === 'race' && raceGo && race?.state === 'race', dots: raceDots, control: phase === 'race' ? raceControl : null, level: tour.level });
       if ((phase === 'results' || phase === 'final') && lastMsgs.has(id)) send(p, lastMsgs.get(id));
       return;
     }
@@ -192,6 +195,8 @@ export function startHost() {
         save();
         renderPlayers();
       }
+    } else if (msg.t === 'chit') {
+      if (phase === 'race') controlHit(p.id, msg.n, msg.rt);
     } else if (msg.t === 'boost') {
       // детето уцели червената точка
       if (race && phase === 'race' && race.boost(p.id)) send(p, { t: 'boosted' });
@@ -385,12 +390,16 @@ export function startHost() {
     phase = 'race';
     document.body.classList.add('racing');
     const level = tour.level;
+    const info = levelInfo(level);
     lastMsgs.clear();
-    raceDots = level >= DOTS_LEVEL;
-    broadcast({ t: 'race', level, dots: raceDots });
+    stopControl();
+    raceControl = info.control; // 'dots' / 'letters' / null
+    raceDots = !raceControl && info.tier >= DOTS_LEVEL;
+    broadcast({ t: 'race', level, dots: raceDots, control: raceControl });
     const canvas = el('canvas', { class: 'race-canvas' });
     const stopBtn = el('button', { class: 'btn small race-stop', onclick: () => {
       if (!confirm('Да спра ли състезанието?')) return;
+      stopControl();
       race && race.destroy();
       race = null;
       broadcast({ t: 'lobby' });
@@ -401,10 +410,79 @@ export function startHost() {
     raceGo = false;
     race = new Race(canvas, racers.map((p) => ({ id: p.id, name: p.name, image: p.image })), {
       onDuckEvent: (id, text) => send(players.get(id), { t: 'event', text }),
-      onStart: () => { raceGo = true; broadcast({ t: 'go' }); }, // децата вече могат да гонят червената точка
+      onStart: () => {
+        raceGo = true;
+        broadcast({ t: 'go' }); // децата вече могат да гонят червената точка
+        if (raceControl) runControl(raceControl, racers);
+      },
       onDuckFinish: (id, place) => send(players.get(id), { t: 'finished', place }),
-      onFinish: (ranking) => showResults(ranking, level),
-    }, { level, luck: luckPlan(racers) });
+      onFinish: (ranking) => { stopControl(); showResults(ranking, level); },
+    }, { level, luck: raceControl ? null : luckPlan(racers) });
+  }
+
+  // ---------- Контролни нива: учителският компютър решава кога и къде е точката/буквата ----------
+  // Всички деца получават една и съща точка (буква) по едно и също време.
+  // С времето става все по-трудно: по-малка точка, по-кратко време.
+  let ctlTimer = null;
+  let ctlCur = null; // { n, life, at, hit: Set }
+  let ctlPrev = null;
+  const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  function stopControl() {
+    clearTimeout(ctlTimer);
+    ctlTimer = null;
+    ctlCur = ctlPrev = null;
+    raceControl = null;
+  }
+
+  function runControl(mode, racers) {
+    const myRace = race;
+    const t0 = performance.now();
+    const bots = racers.filter((p) => p.bot).map((p) => p.id);
+    let n = 0;
+    let lastCh = '';
+    const tick = () => {
+      if (race !== myRace || !race || race.state !== 'race') return;
+      const k = clamp01((performance.now() - t0) / 60000); // за минута става най-трудно
+      n++;
+      let msg;
+      if (mode === 'dots') {
+        const life = Math.round(lerp(1800, 600, k));
+        msg = { t: 'cdot', n, x: rnd(8, 92), y: rnd(22, 88), size: Math.round(lerp(110, 40, k)), life };
+        race.hint = '🔴 Цъкайте червената точка – само така патето плува!';
+      } else {
+        let ch;
+        do { ch = LETTERS[Math.floor(Math.random() * LETTERS.length)]; } while (ch === lastCh);
+        lastCh = ch;
+        msg = { t: 'clet', n, ch, life: Math.round(lerp(2600, 1000, k)) };
+        race.hint = `⌨️ Натиснете буквата:  ${ch}`;
+      }
+      ctlPrev = ctlCur;
+      ctlCur = { n, life: msg.life, at: performance.now(), hit: new Set() };
+      broadcast(msg);
+      // тестовите патета също „цъкат“ – понякога изпускат
+      for (const id of bots) {
+        if (Math.random() < lerp(0.8, 0.45, k)) {
+          const rt = msg.life * rnd(0.3, 0.85);
+          setTimeout(() => controlHit(id, n, rt), rt);
+        }
+      }
+      ctlTimer = setTimeout(tick, msg.life + lerp(450, 220, k));
+    };
+    tick();
+  }
+
+  // дете уцели точката / натисна правилната буква (rt = колко бързо, в милисекунди)
+  function controlHit(id, n, rt) {
+    if (!race || !raceControl) return;
+    const cur = [ctlCur, ctlPrev].find((c) => c && c.n === n);
+    if (!cur || cur.hit.has(id)) return; // всяка точка/буква – по веднъж
+    if (performance.now() - cur.at > cur.life + 600) return;
+    cur.hit.add(id);
+    const q = 1 - Math.min(Math.max(Number(rt) || cur.life, 0), cur.life) / cur.life;
+    race.controlHit(id, q);
   }
 
   // Тайно „редуване“: за всяко ниво избира кой е наред за победа – някой с по-малко
